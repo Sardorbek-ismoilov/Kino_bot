@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """
-Foydali_bot 3.0 — Telegram utility, learning and entertainment bot.
-Webhook deployment for Render.
+Foydali_bot 3.1 — Telegram utility, learning and entertainment bot.
+Flask webhook deployment for Render.
 """
 import os
 import re
@@ -14,8 +14,10 @@ import string
 import logging
 import sqlite3
 import threading
+import urllib.parse
+import urllib.request
+from io import BytesIO
 from datetime import datetime
-from urllib.parse import urlparse
 
 from flask import Flask, request, jsonify
 import telebot
@@ -42,15 +44,20 @@ logging.basicConfig(
 )
 log = logging.getLogger("foydali_bot")
 
-# -------------------- BOT / DATABASE --------------------
 app = Flask(__name__)
 bot = telebot.TeleBot(BOT_TOKEN, threaded=False, parse_mode="HTML")
 db_lock = threading.RLock()
+user_states = {}
+quiz_sessions = {}
 
+# -------------------- DATABASE --------------------
 def db():
     conn = sqlite3.connect(DB_PATH, timeout=30, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     return conn
+
+def has_column(con, table, column):
+    return any(row["name"] == column for row in con.execute(f"PRAGMA table_info({table})"))
 
 def init_db():
     with db_lock, db() as con:
@@ -82,25 +89,34 @@ def init_db():
             PRIMARY KEY(user_id, content_id)
         );
         """)
-        con.execute("INSERT OR IGNORE INTO admins(user_id, added_at) VALUES(?,?)",
-                    (OWNER_ID, datetime.utcnow().isoformat()))
+        # Old database compatibility: add media_type without deleting existing data.
+        if not has_column(con, "content", "media_type"):
+            con.execute("ALTER TABLE content ADD COLUMN media_type TEXT DEFAULT ''")
+        con.execute(
+            "INSERT OR IGNORE INTO admins(user_id, added_at) VALUES(?,?)",
+            (OWNER_ID, datetime.utcnow().isoformat())
+        )
 
 init_db()
 
+# -------------------- SECTIONS / MENUS --------------------
 SECTIONS = {
-    "movies": "🎬 Kinolar", "cartoons": "🎨 Multfilmlar",
-    "series": "📺 Seriallar", "anime": "🦸 Anime",
-    "games": "🎮 O‘yinlar", "quiz": "🧩 Quiz",
-    "books": "📚 Kitoblar", "news": "📰 Yangiliklar",
-    "tech": "💻 IT va texnologiya", "facts": "💡 Qiziqarli faktlar",
-    "logic": "🧠 Mantiqiy savollar", "dictionary": "📖 Lug‘at",
-    "education": "🎓 Ta’lim", "translate": "🌍 Tarjimon",
-    "qr": "🔗 QR-kod yaratish", "text": "✍️ Matn bezash",
-    "password": "🔐 Parol generatori", "calculator": "🧮 Kalkulyator"
+    "movies": "🎬 Kinolar",
+    "series": "📺 Seriallar",
+    "cartoons": "🎨 Multfilmlar",
+    "anime": "🦸 Anime",
+    "games": "🎮 O‘yinlar",
+    "books": "📚 Kitoblar",
+    "news": "📰 Yangiliklar",
+    "tech": "💻 IT va texnologiya",
+    "facts": "💡 Qiziqarli faktlar",
+    "logic": "🧠 Mantiqiy savollar",
+    "dictionary": "📖 Lug‘at",
+    "education": "🎓 Ta’lim",
 }
 LABEL_TO_KEY = {v: k for k, v in SECTIONS.items()}
-user_states = {}
-quiz_sessions = {}
+BOTTOM_LABELS = ["🎬 Kinolar", "📺 Seriallar", "🎨 Multfilmlar", "🦸 Anime", "👤 Profil"]
+UTILITY_KEYS = {"translate", "qr", "text", "password", "calculator"}
 
 def is_admin(uid):
     with db_lock, db() as con:
@@ -109,20 +125,19 @@ def is_admin(uid):
 def touch_user(user):
     now = datetime.utcnow().isoformat()
     with db_lock, db() as con:
-        con.execute("""INSERT INTO users(user_id,username,first_name,joined_at,last_seen)
-        VALUES(?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET
+        con.execute("""
+        INSERT INTO users(user_id,username,first_name,joined_at,last_seen)
+        VALUES(?,?,?,?,?)
+        ON CONFLICT(user_id) DO UPDATE SET
         username=excluded.username, first_name=excluded.first_name,
-        last_seen=excluded.last_seen""",
-        (user.id, user.username or "", user.first_name or "", now, now))
+        last_seen=excluded.last_seen
+        """, (user.id, user.username or "", user.first_name or "", now, now))
 
 def main_keyboard(uid):
     kb = types.ReplyKeyboardMarkup(resize_keyboard=True, row_width=2)
-    buttons = [types.KeyboardButton(v) for v in SECTIONS.values()]
-    kb.add(*buttons)
-    kb.row("👤 Profil", "⭐ Sevimlilar")
-    kb.row("🔎 Qidirish", "⚙️ Sozlamalar")
-    if is_admin(uid):
-        kb.row("🛠 Admin panel")
+    kb.row(types.KeyboardButton("🎬 Kinolar"), types.KeyboardButton("📺 Seriallar"))
+    kb.row(types.KeyboardButton("🎨 Multfilmlar"), types.KeyboardButton("🦸 Anime"))
+    kb.row(types.KeyboardButton("👤 Profil"))
     return kb
 
 def back_keyboard():
@@ -130,14 +145,60 @@ def back_keyboard():
     kb.add(types.KeyboardButton("⬅️ Bosh menyu"))
     return kb
 
-def section_key(text):
-    return LABEL_TO_KEY.get(text)
+def home_inline_keyboard(uid):
+    kb = types.InlineKeyboardMarkup(row_width=2)
+    kb.row(
+        types.InlineKeyboardButton("🧩 Quiz", callback_data="menu|quiz"),
+        types.InlineKeyboardButton("📚 Kitoblar", callback_data="section|books")
+    )
+    kb.row(
+        types.InlineKeyboardButton("📰 Yangiliklar", callback_data="section|news"),
+        types.InlineKeyboardButton("💻 IT va texnologiya", callback_data="section|tech")
+    )
+    kb.row(
+        types.InlineKeyboardButton("🎮 O‘yinlar", callback_data="section|games"),
+        types.InlineKeyboardButton("💡 Faktlar", callback_data="section|facts")
+    )
+    kb.row(
+        types.InlineKeyboardButton("🧠 Mantiq", callback_data="section|logic"),
+        types.InlineKeyboardButton("🎓 Ta’lim", callback_data="section|education")
+    )
+    kb.row(
+        types.InlineKeyboardButton("📖 Lug‘at", callback_data="section|dictionary"),
+        types.InlineKeyboardButton("🌍 Tarjimon", callback_data="tool|translate")
+    )
+    kb.row(
+        types.InlineKeyboardButton("🔗 QR-kod", callback_data="tool|qr"),
+        types.InlineKeyboardButton("✍️ Matn bezash", callback_data="tool|text")
+    )
+    kb.row(
+        types.InlineKeyboardButton("🔐 Parol generatori", callback_data="tool|password"),
+        types.InlineKeyboardButton("🧮 Kalkulyator", callback_data="tool|calculator")
+    )
+    kb.row(
+        types.InlineKeyboardButton("⭐ Sevimlilar", callback_data="menu|favorites"),
+        types.InlineKeyboardButton("🔎 Qidirish", callback_data="menu|search")
+    )
+    kb.row(types.InlineKeyboardButton("⚙️ Sozlamalar", callback_data="menu|settings"))
+    if is_admin(uid):
+        kb.row(types.InlineKeyboardButton("🛠 Admin panel", callback_data="admin|home"))
+    return kb
 
 def send_home(chat_id, uid, greeting=True):
-    msg = ("Assalomu alaykum! 👋\n\n"
-           "Men <b>Foydali_bot 3.0</b> — ko‘ngilochar, bilim va foydali "
-           "vositalar jamlangan botman.\n\nKerakli bo‘limni tanlang:")
-    bot.send_message(chat_id, msg if greeting else "🏠 Bosh menyu:", reply_markup=main_keyboard(uid))
+    if greeting:
+        msg = (
+            "Assalomu alaykum! 👋\n\n"
+            "Men <b>Foydali_bot 3.1</b> — bilim, ko‘ngilochar materiallar "
+            "va kundalik foydali vositalar jamlangan botman.\n\n"
+            "👇 Kerakli bo‘limni tanlang:"
+        )
+    else:
+        msg = "🏠 <b>Bosh menyu</b>\nKerakli bo‘limni tanlang:"
+    bot.send_message(
+        chat_id, msg, reply_markup=main_keyboard(uid)
+    )
+    bot.send_message(chat_id, "✨ <b>Bo‘limlar va vositalar</b>",
+                     reply_markup=home_inline_keyboard(uid))
 
 def safe_send(chat_id, text, **kwargs):
     try:
@@ -146,6 +207,9 @@ def safe_send(chat_id, text, **kwargs):
         log.exception("send_message xatosi chat_id=%s", chat_id)
         return None
 
+def section_key(label):
+    return LABEL_TO_KEY.get(label)
+
 # -------------------- SAFE CALCULATOR --------------------
 _ALLOWED_BIN = (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod, ast.Pow)
 _ALLOWED_UNARY = (ast.UAdd, ast.USub)
@@ -153,7 +217,7 @@ _ALLOWED_UNARY = (ast.UAdd, ast.USub)
 def calc_node(node):
     if isinstance(node, ast.Expression):
         return calc_node(node.body)
-    if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+    if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
         return node.value
     if isinstance(node, ast.BinOp) and type(node.op) in _ALLOWED_BIN:
         left, right = calc_node(node.left), calc_node(node.right)
@@ -165,7 +229,7 @@ def calc_node(node):
             ast.FloorDiv: lambda: left // right, ast.Mod: lambda: left % right,
             ast.Pow: lambda: left ** right
         }[type(node.op)]()
-        if abs(value) > 10**15:
+        if not isinstance(value, (int, float)) or abs(value) > 10**15:
             raise ValueError("Natija juda katta.")
         return value
     if isinstance(node, ast.UnaryOp) and type(node.op) in _ALLOWED_UNARY:
@@ -180,21 +244,34 @@ def calculate(expression):
     return calc_node(ast.parse(expression, mode="eval"))
 
 # -------------------- QUIZ --------------------
+QUIZ_CATEGORIES = ["Umumiy", "IT", "Kino", "Mantiq"]
+
 def quiz_category_keyboard():
-    kb = types.InlineKeyboardMarkup()
-    kb.add(types.InlineKeyboardButton("🌐 Umumiy", callback_data="quizcat|Umumiy"))
-    kb.add(types.InlineKeyboardButton("💻 IT", callback_data="quizcat|IT"))
-    kb.add(types.InlineKeyboardButton("🎬 Kino", callback_data="quizcat|Kino"))
-    kb.add(types.InlineKeyboardButton("🧠 Mantiq", callback_data="quizcat|Mantiq"))
+    kb = types.InlineKeyboardMarkup(row_width=2)
+    kb.row(
+        types.InlineKeyboardButton("🌐 Umumiy", callback_data="quizcat|Umumiy"),
+        types.InlineKeyboardButton("💻 IT", callback_data="quizcat|IT")
+    )
+    kb.row(
+        types.InlineKeyboardButton("🎬 Kino", callback_data="quizcat|Kino"),
+        types.InlineKeyboardButton("🧠 Mantiq", callback_data="quizcat|Mantiq")
+    )
     return kb
 
 def start_quiz(chat_id, uid, category):
     with db_lock, db() as con:
-        rows = con.execute("SELECT * FROM questions WHERE category=? OR category='Umumiy'",
-                           (category,)).fetchall()
+        if category == "Umumiy":
+            rows = con.execute(
+                "SELECT * FROM questions WHERE category='Umumiy' ORDER BY RANDOM() LIMIT 100"
+            ).fetchall()
+        else:
+            rows = con.execute(
+                "SELECT * FROM questions WHERE category IN (?, 'Umumiy') ORDER BY RANDOM() LIMIT 100",
+                (category,)
+            ).fetchall()
     if len(rows) < 10:
-        safe_send(chat_id, f"Bu bo‘limda hozircha 10 ta savol tayyor emas. "
-                           f"Admin savollar qo‘shishi kerak. (Topildi: {len(rows)})")
+        safe_send(chat_id, f"Bu kategoriyada hozircha 10 ta savol tayyor emas.\n"
+                           f"Topilgan savollar: {len(rows)} ta.\nAdmin savollar qo‘shishi kerak.")
         return
     chosen = random.sample(rows, 10)
     quiz_sessions[uid] = {"items": [dict(x) for x in chosen], "index": 0,
@@ -207,178 +284,363 @@ def send_quiz_question(chat_id, uid):
         return
     i = session["index"]
     if i >= len(session["items"]):
-        score = session["score"]
-        category = session["category"]
+        score, category = session["score"], session["category"]
         with db_lock, db() as con:
-            con.execute("INSERT INTO quiz_results(user_id,category,score,total,created_at) VALUES(?,?,?,?,?)",
-                        (uid, category, score, 10, datetime.utcnow().isoformat()))
+            con.execute(
+                "INSERT INTO quiz_results(user_id,category,score,total,created_at) VALUES(?,?,?,?,?)",
+                (uid, category, score, 10, datetime.utcnow().isoformat())
+            )
         quiz_sessions.pop(uid, None)
-        kb = types.InlineKeyboardMarkup()
-        kb.add(types.InlineKeyboardButton("🔁 Qayta ishlash", callback_data="quiz_restart|" + category))
-        kb.add(types.InlineKeyboardButton("🏆 TOP-10", callback_data="quiz_top"))
-        bot.send_message(chat_id, f"🏁 <b>Test yakunlandi!</b>\nNatija: <b>{score}/10</b>",
+        kb = types.InlineKeyboardMarkup(row_width=2)
+        kb.row(types.InlineKeyboardButton("🔁 Qayta ishlash", callback_data="quiz_restart|" + category),
+               types.InlineKeyboardButton("🏆 TOP-10", callback_data="quiz_top"))
+        bot.send_message(chat_id, f"🏁 <b>Test yakunlandi!</b>\n\nNatija: <b>{score}/10</b>",
                          reply_markup=kb)
         return
     q = session["items"][i]
     kb = types.InlineKeyboardMarkup(row_width=2)
     for letter in ("a", "b", "c", "d"):
-        kb.add(types.InlineKeyboardButton(f"{letter.upper()}) {q[letter]}",
-                                           callback_data=f"answer|{i}|{letter}"))
+        kb.add(types.InlineKeyboardButton(
+            f"{letter.upper()}) {q[letter]}"[:60],
+            callback_data=f"answer|{i}|{letter}"
+        ))
     bot.send_message(chat_id, f"🧩 <b>{i+1}/10-savol</b>\n\n{html.escape(q['question'])}",
                      reply_markup=kb)
 
-# -------------------- ADMIN --------------------
+# -------------------- CONTENT --------------------
+def send_content(chat_id, item):
+    kb = types.InlineKeyboardMarkup()
+    kb.add(types.InlineKeyboardButton("⭐ Sevimlilarga qo‘shish",
+                                       callback_data=f"fav|{item['id']}"))
+    url = (item.get("url") or "").strip()
+    if url.startswith(("https://", "http://")):
+        kb.add(types.InlineKeyboardButton("🔗 Havolani ochish", url=url))
+    caption = f"<b>{html.escape(item.get('title') or 'Nomsiz material')}</b>"
+    if item.get("description"):
+        caption += "\n\n" + html.escape(item["description"])
+    file_id = item.get("file_id") or ""
+    media_type = item.get("media_type") or ""
+    try:
+        if file_id:
+            if media_type == "photo":
+                bot.send_photo(chat_id, file_id, caption=caption, reply_markup=kb)
+            elif media_type == "video":
+                bot.send_video(chat_id, file_id, caption=caption, reply_markup=kb)
+            else:
+                bot.send_document(chat_id, file_id, caption=caption, reply_markup=kb)
+        else:
+            if url:
+                caption += "\n\n" + html.escape(url)
+            bot.send_message(chat_id, caption, reply_markup=kb, disable_web_page_preview=True)
+    except Exception:
+        log.exception("Kontent yuborish xatosi id=%s", item.get("id"))
+        safe_send(chat_id, "Bu materialni yuborishda xatolik yuz berdi.")
+
+def show_section(chat_id, uid, key):
+    if key not in SECTIONS:
+        safe_send(chat_id, "Bo‘lim topilmadi.")
+        return
+    with db_lock, db() as con:
+        rows = con.execute(
+            "SELECT * FROM content WHERE section=? ORDER BY id DESC LIMIT 20", (key,)
+        ).fetchall()
+    if not rows:
+        bot.send_message(chat_id, f"<b>{SECTIONS[key]}</b>\n\nBu bo‘limda hozircha material yo‘q.",
+                         reply_markup=main_keyboard(uid))
+        return
+    bot.send_message(chat_id, f"<b>{SECTIONS[key]}</b> — so‘nggi materiallar:")
+    for row in rows:
+        send_content(chat_id, dict(row))
+
+def search_content(chat_id, query):
+    query = query.strip()
+    if not query:
+        safe_send(chat_id, "Qidiruv matni bo‘sh bo‘lmasin.")
+        return
+    with db_lock, db() as con:
+        rows = con.execute(
+            "SELECT * FROM content WHERE title LIKE ? OR description LIKE ? ORDER BY id DESC LIMIT 20",
+            (f"%{query}%", f"%{query}%")
+        ).fetchall()
+    if not rows:
+        safe_send(chat_id, "🔍 Hech narsa topilmadi.")
+    else:
+        safe_send(chat_id, f"🔎 Topildi: {len(rows)} ta material.")
+        for row in rows:
+            send_content(chat_id, dict(row))
+
+# -------------------- TOOLS --------------------
+MONO_MAP = str.maketrans(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",
+    "𝚊𝚋𝚌𝚍𝚎𝚏𝚐𝚑𝚒𝚓𝚔𝚕𝚖𝚗𝚘𝚙𝚚𝚛𝚜𝚝𝚞𝚟𝚠𝚡𝚢𝚣𝙰𝙱𝙲𝙳𝙴𝙵𝙶𝙷𝙸𝙹𝙺𝙻𝙼𝙽𝙾𝙿𝚀𝚁𝚂𝚃𝚄𝚅𝚆𝚇𝚈𝚉"
+)
+
+def begin_tool(chat_id, uid, tool):
+    prompts = {
+        "translate": "🌍 Tarjima uchun matnni yuboring.\n\nFormat: <code>uz-en: Salom</code>\nMisol: <code>uz-ru: Assalomu alaykum</code>",
+        "qr": "🔗 QR-kodga aylantiriladigan havola yoki matnni yuboring:",
+        "text": "✍️ Bezatiladigan matnni yuboring:",
+        "calculator": "🧮 Misolni yuboring. Masalan: <code>25*(4+2)</code>"
+    }
+    if tool == "password":
+        password = "".join(
+            random.SystemRandom().choice(string.ascii_letters + string.digits + "!@#$%&*?")
+            for _ in range(18)
+        )
+        bot.send_message(chat_id, f"🔐 <b>Tasodifiy parol</b>\n<code>{password}</code>\n\n"
+                         "Uni xavfsiz joyda saqlang va hech kimga yubormang.",
+                         reply_markup=main_keyboard(uid))
+        return
+    user_states[uid] = {"step": tool}
+    bot.send_message(chat_id, prompts.get(tool, "Matn yuboring:"), reply_markup=back_keyboard())
+
+def translate_text(text):
+    # MyMemory public endpoint: no API key required for modest personal use.
+    match = re.match(r"^\s*([a-z]{2,3})\s*-\s*([a-z]{2,3})\s*:\s*(.+)$", text, re.I | re.S)
+    if not match:
+        raise ValueError("Format noto‘g‘ri. Masalan: uz-en: Salom dunyo")
+    source, target, phrase = match.group(1).lower(), match.group(2).lower(), match.group(3).strip()
+    if not phrase or len(phrase) > 450:
+        raise ValueError("Matn 1–450 belgi oralig‘ida bo‘lishi kerak.")
+    params = urllib.parse.urlencode({"q": phrase, "langpair": f"{source}|{target}"})
+    url = "https://api.mymemory.translated.net/get?" + params
+    req = urllib.request.Request(url, headers={"User-Agent": "FoydaliBot/3.1"})
+    with urllib.request.urlopen(req, timeout=12) as response:
+        data = json.loads(response.read().decode("utf-8"))
+    translated = data.get("responseData", {}).get("translatedText", "")
+    translated = html.unescape(translated).strip()
+    if not translated:
+        raise ValueError("Tarjima topilmadi. Til kodlarini tekshiring.")
+    return translated
+
+def process_tool(message, state):
+    uid, chat_id = message.from_user.id, message.chat.id
+    text = (message.text or "").strip()
+    step = state["step"]
+    if step == "calculator":
+        result = calculate(text)
+        bot.send_message(chat_id, f"🧮 Natija: <code>{html.escape(str(result))}</code>",
+                         reply_markup=main_keyboard(uid))
+    elif step == "decorate":
+        if len(text) > 3500:
+            raise ValueError("Matn juda uzun. 3500 belgidan qisqa yuboring.")
+        result = f"✨ <b>Oddiy:</b>\n{html.escape(text)}\n\n<b>Monospace:</b>\n{html.escape(text.translate(MONO_MAP))}"
+        bot.send_message(chat_id, result, reply_markup=main_keyboard(uid))
+    elif step == "qr":
+        if len(text) > 2500:
+            raise ValueError("QR uchun matn juda uzun.")
+        import qrcode
+        image = qrcode.make(text)
+        bio = BytesIO()
+        bio.name = "foydali_qr.png"
+        image.save(bio, "PNG")
+        bio.seek(0)
+        bot.send_photo(chat_id, bio, caption="✅ QR-kod tayyor.")
+        bot.send_message(chat_id, "Bosh menyu:", reply_markup=main_keyboard(uid))
+    elif step == "translate":
+        translated = translate_text(text)
+        bot.send_message(chat_id, f"🌍 <b>Tarjima natijasi</b>\n\n{html.escape(translated)}",
+                         reply_markup=main_keyboard(uid))
+    user_states.pop(uid, None)
+
+# -------------------- ADMIN PANEL --------------------
 def admin_keyboard():
     kb = types.InlineKeyboardMarkup(row_width=2)
-    kb.add(types.InlineKeyboardButton("➕ Kontent qo‘shish", callback_data="adm_addcontent"),
-           types.InlineKeyboardButton("➕ Quiz savoli", callback_data="adm_addquestion"))
-    kb.add(types.InlineKeyboardButton("📚 Kontentlar", callback_data="adm_contents"),
-           types.InlineKeyboardButton("📊 Statistika", callback_data="adm_stats"))
-    kb.add(types.InlineKeyboardButton("👮 Adminlar", callback_data="adm_admins"))
+    kb.row(
+        types.InlineKeyboardButton("➕ Kontent qo‘shish", callback_data="admin|addcontent"),
+        types.InlineKeyboardButton("➕ Quiz savoli", callback_data="admin|addquestion")
+    )
+    kb.row(
+        types.InlineKeyboardButton("📚 Kontentlar", callback_data="admin|contents"),
+        types.InlineKeyboardButton("🗑 Kontent o‘chirish", callback_data="admin|delete")
+    )
+    kb.row(
+        types.InlineKeyboardButton("📊 Statistika", callback_data="admin|stats"),
+        types.InlineKeyboardButton("👮 Adminlar", callback_data="admin|admins")
+    )
+    kb.row(types.InlineKeyboardButton("❓ Quiz savollari", callback_data="admin|questions"))
+    kb.row(types.InlineKeyboardButton("🏠 Bosh menyu", callback_data="menu|home"))
     return kb
 
-def admin_start(message):
-    if not is_admin(message.from_user.id):
-        bot.reply_to(message, "⛔ Sizda admin huquqi yo‘q.")
+def admin_start(chat_id, uid):
+    if not is_admin(uid):
+        safe_send(chat_id, "⛔ Sizda admin huquqi yo‘q.")
         return
-    bot.send_message(message.chat.id, "🛠 <b>Admin panel</b>", reply_markup=admin_keyboard())
+    bot.send_message(chat_id, "🛠 <b>Foydali_bot — boshqaruv paneli</b>\n"
+                     "Kerakli amalni tanlang:", reply_markup=admin_keyboard())
 
-def ask_admin_content(message):
-    user_states[message.from_user.id] = {"step": "content_section"}
+def ask_admin_content(chat_id, uid):
+    if not is_admin(uid):
+        return
+    user_states[uid] = {"step": "content_section"}
     kb = types.ReplyKeyboardMarkup(resize_keyboard=True, row_width=2)
     for key, label in SECTIONS.items():
-        if key != "quiz" and key not in ("translate", "qr", "text", "password", "calculator"):
-            kb.add(types.KeyboardButton(label))
+        kb.add(types.KeyboardButton(label))
     kb.add(types.KeyboardButton("⬅️ Bekor qilish"))
-    bot.send_message(message.chat.id, "Kontent qaysi bo‘limga qo‘shilsin?", reply_markup=kb)
+    bot.send_message(chat_id, "📂 Kontent qaysi bo‘limga qo‘shilsin?", reply_markup=kb)
 
-def ask_question(message):
-    user_states[message.from_user.id] = {"step": "q_category"}
-    bot.send_message(message.chat.id,
-        "Savol kategoriyasini yuboring: Umumiy, IT, Kino yoki Mantiq.\nBekor qilish uchun /cancel")
+def ask_question(chat_id, uid):
+    if not is_admin(uid):
+        return
+    user_states[uid] = {"step": "q_category"}
+    bot.send_message(chat_id, "Quiz kategoriyasini yuboring: Umumiy, IT, Kino yoki Mantiq.\n"
+                     "Bekor qilish: /cancel", reply_markup=back_keyboard())
 
-def handle_state(message):
+def admin_stats(chat_id):
+    with db_lock, db() as con:
+        users = con.execute("SELECT COUNT(*) n FROM users").fetchone()["n"]
+        contents = con.execute("SELECT COUNT(*) n FROM content").fetchone()["n"]
+        questions = con.execute("SELECT COUNT(*) n FROM questions").fetchone()["n"]
+        attempts = con.execute("SELECT COUNT(*) n FROM quiz_results").fetchone()["n"]
+        admins = con.execute("SELECT COUNT(*) n FROM admins").fetchone()["n"]
+    bot.send_message(chat_id,
+        "📊 <b>Bot statistikasi</b>\n\n"
+        f"👥 Foydalanuvchilar: <b>{users}</b>\n"
+        f"📚 Kontentlar: <b>{contents}</b>\n"
+        f"❓ Quiz savollari: <b>{questions}</b>\n"
+        f"🧩 Quiz urinishlari: <b>{attempts}</b>\n"
+        f"👮 Adminlar: <b>{admins}</b>"
+    )
+
+def admin_contents(chat_id):
+    with db_lock, db() as con:
+        rows = con.execute(
+            "SELECT id,title,section FROM content ORDER BY id DESC LIMIT 30"
+        ).fetchall()
+    if not rows:
+        safe_send(chat_id, "📚 Hozircha kontent yo‘q.")
+        return
+    lines = ["📚 <b>Oxirgi 30 ta kontent</b>"]
+    for row in rows:
+        label = SECTIONS.get(row["section"], row["section"])
+        lines.append(f"#{row['id']} — {html.escape(row['title'])} ({html.escape(label)})")
+    bot.send_message(chat_id, "\n".join(lines))
+
+def admin_questions(chat_id):
+    with db_lock, db() as con:
+        counts = con.execute(
+            "SELECT category,COUNT(*) n FROM questions GROUP BY category ORDER BY category"
+        ).fetchall()
+    lines = ["❓ <b>Quiz savollari</b>"]
+    if counts:
+        lines.extend(f"• {html.escape(row['category'])}: {row['n']} ta" for row in counts)
+    else:
+        lines.append("Hozircha savollar yo‘q.")
+    bot.send_message(chat_id, "\n".join(lines))
+
+def ask_delete_content(chat_id, uid):
+    with db_lock, db() as con:
+        rows = con.execute("SELECT id,title FROM content ORDER BY id DESC LIMIT 10").fetchall()
+    if not rows:
+        safe_send(chat_id, "O‘chirish uchun kontent topilmadi.")
+        return
+    kb = types.InlineKeyboardMarkup(row_width=1)
+    for row in rows:
+        kb.add(types.InlineKeyboardButton(
+            f"🗑 #{row['id']} {row['title'][:35]}",
+            callback_data=f"admin_delcontent|{row['id']}"
+        ))
+    bot.send_message(chat_id, "O‘chiriladigan kontentni tanlang:", reply_markup=kb)
+
+def handle_admin_state(message, state):
     uid, chat_id = message.from_user.id, message.chat.id
-    state = user_states.get(uid)
-    if not state:
-        return False
     text = (message.text or "").strip()
-    if text in ("⬅️ Bekor qilish", "/cancel"):
+    step = state["step"]
+    if step.startswith("content_") and not is_admin(uid):
         user_states.pop(uid, None)
-        bot.send_message(chat_id, "Bekor qilindi.", reply_markup=main_keyboard(uid))
+        safe_send(chat_id, "Admin huquqi talab qilinadi.")
         return True
-    step = state.get("step")
-    if step == "search":
-        user_states.pop(uid, None)
-        with db_lock, db() as con:
-            rows = con.execute("SELECT * FROM content WHERE title LIKE ? OR description LIKE ? LIMIT 20",
-                               (f"%{text}%", f"%{text}%")).fetchall()
-        if not rows: bot.send_message(chat_id, "🔍 Hech narsa topilmadi.")
-        else:
-            for row in rows: send_content(chat_id, dict(row))
-        return True
-    if step == "calculator":
-        try: result = calculate(text)
-        except Exception as e: result = f"Xato: {e}"
-        bot.send_message(chat_id, f"🧮 Natija: <code>{result}</code>", reply_markup=main_keyboard(uid))
-        user_states.pop(uid, None); return True
-    if step == "decorate":
-        mapping = str.maketrans("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",
-                                "𝚊𝚋𝚌𝚍𝚎𝚏𝚐𝚑𝚒𝚓𝚔𝚕𝚖𝚗𝚘𝚙𝚚𝚛𝚜𝚝𝚞𝚟𝚠𝚡𝚢𝚣𝙰𝙱𝙲𝙳𝙴𝙵𝙶𝙷𝙸𝙹𝙺𝙻𝙼𝙽𝙾𝙿𝚀𝚁𝚂𝚃𝚄𝚅𝚆𝚇𝚈𝚉")
-        bot.send_message(chat_id, f"✨ {html.escape(text)}\\n\\n𝙼𝚘𝚗𝚘: {html.escape(text.translate(mapping))}",
-                         reply_markup=main_keyboard(uid))
-        user_states.pop(uid, None); return True
-    if step == "qr":
-        try:
-            import qrcode
-            from io import BytesIO
-            img = qrcode.make(text)
-            bio = BytesIO(); bio.name = "qr.png"; img.save(bio, "PNG"); bio.seek(0)
-            bot.send_photo(chat_id, bio, caption="✅ QR-kod tayyor.")
-        except Exception:
-            log.exception("QR yaratish xatosi")
-            bot.send_message(chat_id, "QR yaratishda xatolik.")
-        user_states.pop(uid, None); return True
     if step == "content_section":
         key = section_key(text)
         if not key:
-            bot.send_message(chat_id, "Ro‘yxatdan bo‘lim tanlang.")
+            safe_send(chat_id, "Ro‘yxatdan bo‘lim tanlang.")
             return True
         state.update(step="content_title", section=key)
-        bot.send_message(chat_id, "Kontent nomini yuboring:")
+        safe_send(chat_id, "Kontent nomini yuboring:")
     elif step == "content_title":
-        state.update(step="content_description", title=text)
-        bot.send_message(chat_id, "Qisqa tavsif yuboring. Kerak bo‘lmasa - yuboring:")
+        if not text:
+            safe_send(chat_id, "Nom bo‘sh bo‘lmasin.")
+            return True
+        state.update(step="content_description", title=text[:180])
+        safe_send(chat_id, "Qisqa tavsif yuboring. Kerak bo‘lmasa - yuboring:")
     elif step == "content_description":
-        state.update(step="content_url", description="" if text == "-" else text)
-        bot.send_message(chat_id, "Havola (URL) yuboring. Fayl bo‘lsa /skip yozing:")
+        state.update(step="content_url", description="" if text == "-" else text[:1000])
+        safe_send(chat_id, "Havola (https:// yoki http://) yuboring.\nMedia fayl bo‘lsa /skip yozing:")
     elif step == "content_url":
         if text == "/skip":
-            state["url"] = ""
-            state["step"] = "content_file"
-            bot.send_message(chat_id, "Endi media faylni (video, rasm yoki hujjat) yuboring:")
-        else:
-            state["url"] = text
-            with db_lock, db() as con:
-                con.execute("INSERT INTO content(section,title,description,url,created_at) VALUES(?,?,?,?,?)",
-                            (state["section"], state["title"], state["description"], text,
-                             datetime.utcnow().isoformat()))
-            user_states.pop(uid, None)
-            bot.send_message(chat_id, "✅ Kontent saqlandi.", reply_markup=main_keyboard(uid))
-    elif step == "content_file":
-        file_id = None
-        if message.content_type == "video":
-            file_id = message.video.file_id
-        elif message.content_type == "photo":
-            file_id = message.photo[-1].file_id
-        elif message.content_type == "document":
-            file_id = message.document.file_id
-        if not file_id:
-            bot.send_message(chat_id, "Video, rasm yoki hujjat yuboring.")
+            state.update(step="content_file")
+            safe_send(chat_id, "Endi video, rasm yoki hujjat yuboring:")
+            return True
+        if not text.startswith(("https://", "http://")):
+            safe_send(chat_id, "Havola http:// yoki https:// bilan boshlanishi kerak. Yoki /skip yozing.")
             return True
         with db_lock, db() as con:
-            con.execute("INSERT INTO content(section,title,description,url,file_id,created_at) VALUES(?,?,?,?,?,?)",
-                        (state["section"], state["title"], state["description"], "", file_id,
-                         datetime.utcnow().isoformat()))
+            con.execute(
+                "INSERT INTO content(section,title,description,url,file_id,created_at) VALUES(?,?,?,?,?,?)",
+                (state["section"], state["title"], state["description"], text, "",
+                 datetime.utcnow().isoformat())
+            )
+        user_states.pop(uid, None)
+        bot.send_message(chat_id, "✅ Kontent muvaffaqiyatli saqlandi.", reply_markup=main_keyboard(uid))
+    elif step == "content_file":
+        file_id, media_type = None, ""
+        if message.content_type == "video":
+            file_id, media_type = message.video.file_id, "video"
+        elif message.content_type == "photo":
+            file_id, media_type = message.photo[-1].file_id, "photo"
+        elif message.content_type == "document":
+            file_id, media_type = message.document.file_id, "document"
+        if not file_id:
+            safe_send(chat_id, "Iltimos, video, rasm yoki hujjat yuboring.")
+            return True
+        with db_lock, db() as con:
+            con.execute(
+                "INSERT INTO content(section,title,description,url,file_id,created_at,media_type) VALUES(?,?,?,?,?,?,?)",
+                (state["section"], state["title"], state["description"], "", file_id,
+                 datetime.utcnow().isoformat(), media_type)
+            )
         user_states.pop(uid, None)
         bot.send_message(chat_id, "✅ Media kontent saqlandi.", reply_markup=main_keyboard(uid))
     elif step == "q_category":
-        if text not in ("Umumiy", "IT", "Kino", "Mantiq"):
-            bot.send_message(chat_id, "Kategoriyani to‘g‘ri kiriting.")
+        if text not in QUIZ_CATEGORIES:
+            safe_send(chat_id, "Kategoriyani to‘g‘ri kiriting: Umumiy, IT, Kino yoki Mantiq.")
             return True
         state.update(step="q_text", category=text)
-        bot.send_message(chat_id, "Savol matnini yuboring:")
+        safe_send(chat_id, "Savol matnini yuboring:")
     elif step == "q_text":
-        state.update(step="q_a", question=text)
-        bot.send_message(chat_id, "A javob:")
+        state.update(step="q_a", question=text[:1000])
+        safe_send(chat_id, "A javob:")
     elif step == "q_a":
-        state.update(step="q_b", a=text); bot.send_message(chat_id, "B javob:")
+        state.update(step="q_b", a=text[:300])
+        safe_send(chat_id, "B javob:")
     elif step == "q_b":
-        state.update(step="q_c", b=text); bot.send_message(chat_id, "C javob:")
+        state.update(step="q_c", b=text[:300])
+        safe_send(chat_id, "C javob:")
     elif step == "q_c":
-        state.update(step="q_d", c=text); bot.send_message(chat_id, "D javob:")
+        state.update(step="q_d", c=text[:300])
+        safe_send(chat_id, "D javob:")
     elif step == "q_d":
-        state.update(step="q_correct", d=text)
-        bot.send_message(chat_id, "To‘g‘ri javob harfini yuboring: A, B, C yoki D")
+        state.update(step="q_correct", d=text[:300])
+        safe_send(chat_id, "To‘g‘ri javob harfini yuboring: A, B, C yoki D")
     elif step == "q_correct":
         correct = text.lower()
         if correct not in ("a", "b", "c", "d"):
-            bot.send_message(chat_id, "Faqat A, B, C yoki D kiriting.")
+            safe_send(chat_id, "Faqat A, B, C yoki D kiriting.")
             return True
-        state["correct"] = correct
-        state["step"] = "q_explanation"
-        bot.send_message(chat_id, "Izoh yuboring yoki - yozing:")
+        state.update(step="q_explanation", correct=correct)
+        safe_send(chat_id, "Izoh yuboring yoki - yozing:")
     elif step == "q_explanation":
         with db_lock, db() as con:
-            con.execute("""INSERT INTO questions(category,question,a,b,c,d,correct,explanation)
-            VALUES(?,?,?,?,?,?,?,?)""",
-            (state["category"], state["question"], state["a"], state["b"],
-             state["c"], state["d"], state["correct"], "" if text == "-" else text))
+            con.execute("""
+            INSERT INTO questions(category,question,a,b,c,d,correct,explanation)
+            VALUES(?,?,?,?,?,?,?,?)
+            """, (state["category"], state["question"], state["a"], state["b"],
+                  state["c"], state["d"], state["correct"], "" if text == "-" else text[:700]))
         user_states.pop(uid, None)
         bot.send_message(chat_id, "✅ Quiz savoli saqlandi.", reply_markup=main_keyboard(uid))
     return True
 
-# -------------------- HANDLERS --------------------
+# -------------------- MESSAGE HANDLERS --------------------
 @bot.message_handler(commands=["start"])
 def start(message):
     touch_user(message.from_user)
@@ -396,234 +658,16 @@ def ping(message):
 
 @bot.message_handler(commands=["help"])
 def help_cmd(message):
-    bot.reply_to(message, "/start — menyu\n/id — ID\n/ping — tekshirish\n/cancel — amalni bekor qilish")
+    bot.reply_to(message,
+        "/start — bosh menyu\n/id — Telegram ID\n/ping — bot holati\n"
+        "/cancel — joriy amalni bekor qilish\n\n"
+        "Qo‘shimcha bo‘limlar /start menyusidagi inline tugmalarda."
+    )
 
 @bot.message_handler(commands=["cancel"])
 def cancel(message):
     user_states.pop(message.from_user.id, None)
     bot.send_message(message.chat.id, "Bekor qilindi.", reply_markup=main_keyboard(message.from_user.id))
-
-@bot.message_handler(func=lambda m: m.from_user and m.text and m.from_user.id in user_states, content_types=["text", "photo", "video", "document"])
-def state_handler(message):
-    try:
-        handle_state(message)
-    except Exception:
-        log.exception("State handler xatosi")
-        user_states.pop(message.from_user.id, None)
-        safe_send(message.chat.id, "Xatolik yuz berdi. /start ni bosing.")
-
-@bot.message_handler(content_types=["text"])
-def text_handler(message):
-    try:
-        touch_user(message.from_user)
-        uid, chat_id = message.from_user.id, message.chat.id
-        text = (message.text or "").strip()
-        # Admin buyruqlari umumiy matn handleridan oldin shu yerda bajariladi.
-        if text.startswith("/addadmin"):
-            if uid != OWNER_ID:
-                bot.reply_to(message, "Faqat bot egasi."); return
-            parts = text.split()
-            if len(parts) != 2 or not parts[1].isdigit():
-                bot.reply_to(message, "Foydalanish: /addadmin 123456789"); return
-            with db_lock, db() as con:
-                con.execute("INSERT OR IGNORE INTO admins(user_id,added_at) VALUES(?,?)",
-                            (int(parts[1]), datetime.utcnow().isoformat()))
-            bot.reply_to(message, "✅ Admin qo‘shildi."); return
-        if text.startswith("/deladmin"):
-            if uid != OWNER_ID:
-                bot.reply_to(message, "Faqat bot egasi."); return
-            parts = text.split()
-            if len(parts) != 2 or not parts[1].isdigit():
-                bot.reply_to(message, "Foydalanish: /deladmin 123456789"); return
-            target = int(parts[1])
-            if target == OWNER_ID:
-                bot.reply_to(message, "Bot egasini o‘chirib bo‘lmaydi."); return
-            with db_lock, db() as con:
-                con.execute("DELETE FROM admins WHERE user_id=?", (target,))
-            bot.reply_to(message, "✅ Admin o‘chirildi."); return
-        if text.startswith("/"):
-            return
-        if text == "⬅️ Bosh menyu":
-            user_states.pop(uid, None); send_home(chat_id, uid, False); return
-        if text == "🛠 Admin panel":
-            admin_start(message); return
-        if text == "👤 Profil":
-            with db_lock, db() as con:
-                row = con.execute("SELECT joined_at FROM users WHERE user_id=?", (uid,)).fetchone()
-                count = con.execute("SELECT COUNT(*) n FROM quiz_results WHERE user_id=?", (uid,)).fetchone()["n"]
-            bot.send_message(chat_id, f"👤 <b>Profil</b>\nID: <code>{uid}</code>\n"
-                             f"Quiz urinishlari: {count}\nRo‘yxatdan o‘tgan: {row['joined_at'][:10] if row else '-'}",
-                             reply_markup=main_keyboard(uid)); return
-        if text == "⭐ Sevimlilar":
-            with db_lock, db() as con:
-                rows = con.execute("""SELECT c.* FROM content c JOIN favorites f
-                ON c.id=f.content_id WHERE f.user_id=? ORDER BY c.id DESC LIMIT 30""", (uid,)).fetchall()
-            if not rows: bot.send_message(chat_id, "Hozircha sevimlilar bo‘sh.")
-            else:
-                for row in rows: send_content(chat_id, dict(row))
-            return
-        if text == "🔎 Qidirish":
-            user_states[uid] = {"step": "search"}
-            bot.send_message(chat_id, "Qidiriladigan nomni yuboring:", reply_markup=back_keyboard()); return
-        if text == "⚙️ Sozlamalar":
-            bot.send_message(chat_id, "Til: 🇺🇿 O‘zbekcha\nBoshqa tillar keyingi yangilanishlarda qo‘shiladi.",
-                             reply_markup=main_keyboard(uid)); return
-        if uid in user_states and user_states[uid].get("step") == "search":
-            user_states.pop(uid, None)
-            with db_lock, db() as con:
-                rows = con.execute("SELECT * FROM content WHERE title LIKE ? OR description LIKE ? LIMIT 20",
-                                   (f"%{text}%", f"%{text}%")).fetchall()
-            if not rows: bot.send_message(chat_id, "🔍 Hech narsa topilmadi.")
-            else:
-                for row in rows: send_content(chat_id, dict(row))
-            return
-        key = section_key(text)
-        if key:
-            if key == "quiz":
-                bot.send_message(chat_id, "Quiz kategoriyasini tanlang:", reply_markup=quiz_category_keyboard()); return
-            if key == "calculator":
-                user_states[uid] = {"step": "calculator"}
-                bot.send_message(chat_id, "Misolni yuboring. Masalan: 25*(4+2)", reply_markup=back_keyboard()); return
-            if key == "password":
-                password = "".join(random.SystemRandom().choice(string.ascii_letters + string.digits + "!@#$%") for _ in range(16))
-                bot.send_message(chat_id, f"🔐 Tasodifiy parol:\n<code>{password}</code>\n"
-                                 "Uni hech kimga yubormang."); return
-            if key == "text":
-                user_states[uid] = {"step": "decorate"}
-                bot.send_message(chat_id, "Bezatiladigan matnni yuboring:", reply_markup=back_keyboard()); return
-            if key == "qr":
-                user_states[uid] = {"step": "qr"}
-                bot.send_message(chat_id, "QR-kodga aylantiriladigan havola yoki matnni yuboring:", reply_markup=back_keyboard()); return
-            if key == "translate":
-                bot.send_message(chat_id, "🌍 Tarjimon bo‘limi keyingi bosqichda tashqi tarjima API bilan ulanadi."); return
-            show_section(chat_id, uid, key); return
-        state = user_states.get(uid, {})
-        if state.get("step") == "calculator":
-            try: result = calculate(text)
-            except Exception as e: result = f"Xato: {e}"
-            bot.send_message(chat_id, f"🧮 Natija: <code>{result}</code>", reply_markup=main_keyboard(uid))
-            user_states.pop(uid, None); return
-        if state.get("step") == "decorate":
-            mapping = str.maketrans("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",
-                                    "𝚊𝚋𝚌𝚍𝚎𝚏𝚐𝚑𝚒𝚓𝚔𝚕𝚖𝚗𝚘𝚙𝚚𝚛𝚜𝚝𝚞𝚟𝚠𝚡𝚢𝚣𝙰𝙱𝙲𝙳𝙴𝙵𝙶𝙷𝙸𝙹𝙺𝙻𝙼𝙽𝙾𝙿𝚀𝚁𝚂𝚃𝚄𝚅𝚆𝚇𝚈𝚉")
-            bot.send_message(chat_id, f"✨ {html.escape(text)}\n\n𝙼𝚘𝚗𝚘: {html.escape(text.translate(mapping))}",
-                             reply_markup=main_keyboard(uid))
-            user_states.pop(uid, None); return
-        if state.get("step") == "qr":
-            try:
-                import qrcode
-                from io import BytesIO
-                img = qrcode.make(text)
-                bio = BytesIO(); bio.name = "qr.png"; img.save(bio, "PNG"); bio.seek(0)
-                bot.send_photo(chat_id, bio, caption="✅ QR-kod tayyor.")
-            except ImportError:
-                bot.send_message(chat_id, "QR moduli o‘rnatilmagan. requirements.txt ni yangilang.")
-            except Exception:
-                log.exception("QR yaratish xatosi"); bot.send_message(chat_id, "QR yaratishda xatolik.")
-            user_states.pop(uid, None); return
-        bot.send_message(chat_id, "Menyudan bo‘lim tanlang yoki /help buyrug‘ini yuboring.",
-                         reply_markup=main_keyboard(uid))
-    except Exception:
-        log.exception("Text handler xatosi")
-        safe_send(message.chat.id, "Kutilmagan xatolik. Iltimos, /start ni bosing.")
-
-def send_content(chat_id, item):
-    kb = types.InlineKeyboardMarkup()
-    kb.add(types.InlineKeyboardButton("⭐ Sevimlilarga", callback_data=f"fav|{item['id']}"))
-    if item.get("url"):
-        kb.add(types.InlineKeyboardButton("🔗 Ochish", url=item["url"]))
-    caption = f"<b>{html.escape(item['title'])}</b>"
-    if item.get("description"): caption += "\n\n" + html.escape(item["description"])
-    try:
-        if item.get("file_id"):
-            bot.send_document(chat_id, item["file_id"], caption=caption, reply_markup=kb)
-        else:
-            bot.send_message(chat_id, caption + (("\n\n" + html.escape(item["url"])) if item.get("url") else ""),
-                             reply_markup=kb, disable_web_page_preview=True)
-    except Exception:
-        log.exception("Kontent yuborish xatosi")
-
-def show_section(chat_id, uid, key):
-    with db_lock, db() as con:
-        rows = con.execute("SELECT * FROM content WHERE section=? ORDER BY id DESC LIMIT 20", (key,)).fetchall()
-    if not rows:
-        bot.send_message(chat_id, f"{SECTIONS[key]}\n\nBu bo‘limda hozircha material yo‘q.",
-                         reply_markup=main_keyboard(uid)); return
-    bot.send_message(chat_id, f"<b>{SECTIONS[key]}</b> — so‘nggi materiallar:")
-    for row in rows: send_content(chat_id, dict(row))
-
-# -------------------- CALLBACKS --------------------
-@bot.callback_query_handler(func=lambda c: True)
-def callback_handler(call):
-    try:
-        uid, chat_id, data = call.from_user.id, call.message.chat.id, call.data or ""
-        if data.startswith("quizcat|"):
-            category = data.split("|", 1)[1]
-            bot.answer_callback_query(call.id, "Quiz boshlanmoqda...")
-            start_quiz(chat_id, uid, category); return
-        if data.startswith("quiz_restart|"):
-            start_quiz(chat_id, uid, data.split("|", 1)[1]); bot.answer_callback_query(call.id); return
-        if data == "quiz_top":
-            with db_lock, db() as con:
-                rows = con.execute("""SELECT user_id, MAX(score) score FROM quiz_results
-                GROUP BY user_id ORDER BY score DESC LIMIT 10""").fetchall()
-            lines = ["🏆 <b>TOP-10</b>"]
-            for i, row in enumerate(rows, 1): lines.append(f"{i}. ID <code>{row['user_id']}</code> — {row['score']}/10")
-            bot.send_message(chat_id, "\n".join(lines)); bot.answer_callback_query(call.id); return
-        if data.startswith("answer|"):
-            parts = data.split("|"); idx, answer = int(parts[1]), parts[2]
-            session = quiz_sessions.get(uid)
-            if not session or session["index"] != idx:
-                bot.answer_callback_query(call.id, "Bu savol muddati tugagan."); return
-            q = session["items"][idx]
-            if answer == q["correct"].lower():
-                session["score"] += 1
-                response = "✅ To‘g‘ri!"
-            else:
-                response = f"❌ Noto‘g‘ri. To‘g‘ri javob: {q['correct'].upper()}"
-            if q.get("explanation"): response += "\n" + html.escape(q["explanation"])
-            session["index"] += 1
-            bot.answer_callback_query(call.id, response[:190])
-            try: bot.edit_message_reply_markup(chat_id, call.message.message_id, reply_markup=None)
-            except Exception: pass
-            send_quiz_question(chat_id, uid); return
-        if data.startswith("fav|"):
-            content_id = int(data.split("|")[1])
-            with db_lock, db() as con:
-                con.execute("INSERT OR IGNORE INTO favorites(user_id,content_id) VALUES(?,?)", (uid, content_id))
-            bot.answer_callback_query(call.id, "Sevimlilarga qo‘shildi ⭐"); return
-        if data.startswith("adm_"):
-            if not is_admin(uid):
-                bot.answer_callback_query(call.id, "Ruxsat yo‘q.", show_alert=True); return
-            if data == "adm_addcontent":
-                ask_admin_content(call.message)
-            elif data == "adm_addquestion":
-                ask_question(call.message)
-            elif data == "adm_stats":
-                with db_lock, db() as con:
-                    users = con.execute("SELECT COUNT(*) n FROM users").fetchone()["n"]
-                    contents = con.execute("SELECT COUNT(*) n FROM content").fetchone()["n"]
-                    questions = con.execute("SELECT COUNT(*) n FROM questions").fetchone()["n"]
-                bot.send_message(chat_id, f"📊 <b>Statistika</b>\nFoydalanuvchilar: {users}\nKontent: {contents}\nQuiz savollari: {questions}")
-            elif data == "adm_contents":
-                with db_lock, db() as con:
-                    rows = con.execute("SELECT id,title,section FROM content ORDER BY id DESC LIMIT 30").fetchall()
-                if not rows: bot.send_message(chat_id, "Kontentlar hali yo‘q.")
-                else:
-                    lines = ["📚 <b>Oxirgi kontentlar</b>"]
-                    for r in rows: lines.append(f"#{r['id']} — {html.escape(r['title'])} ({r['section']})")
-                    bot.send_message(chat_id, "\n".join(lines))
-            elif data == "adm_admins":
-                with db_lock, db() as con:
-                    rows = con.execute("SELECT user_id FROM admins ORDER BY user_id").fetchall()
-                bot.send_message(chat_id, "👮 Admin IDlar:\n" + "\n".join(str(r["user_id"]) for r in rows) +
-                                 "\n\nYangi admin qo‘shish: /addadmin ID\nO‘chirish: /deladmin ID")
-            bot.answer_callback_query(call.id); return
-        bot.answer_callback_query(call.id)
-    except Exception:
-        log.exception("Callback xatosi")
-        try: bot.answer_callback_query(call.id, "Xatolik yuz berdi.")
-        except Exception: pass
 
 @bot.message_handler(commands=["addadmin"])
 def add_admin(message):
@@ -632,7 +676,8 @@ def add_admin(message):
         return
     parts = (message.text or "").split()
     if len(parts) != 2 or not parts[1].isdigit():
-        bot.reply_to(message, "Foydalanish: /addadmin 123456789"); return
+        bot.reply_to(message, "Foydalanish: /addadmin 123456789")
+        return
     with db_lock, db() as con:
         con.execute("INSERT OR IGNORE INTO admins(user_id,added_at) VALUES(?,?)",
                     (int(parts[1]), datetime.utcnow().isoformat()))
@@ -641,25 +686,261 @@ def add_admin(message):
 @bot.message_handler(commands=["deladmin"])
 def del_admin(message):
     if message.from_user.id != OWNER_ID:
-        bot.reply_to(message, "Faqat bot egasi."); return
+        bot.reply_to(message, "Faqat bot egasi.")
+        return
     parts = (message.text or "").split()
     if len(parts) != 2 or not parts[1].isdigit():
-        bot.reply_to(message, "Foydalanish: /deladmin 123456789"); return
+        bot.reply_to(message, "Foydalanish: /deladmin 123456789")
+        return
     target = int(parts[1])
     if target == OWNER_ID:
-        bot.reply_to(message, "Bot egasini o‘chirib bo‘lmaydi."); return
+        bot.reply_to(message, "Bot egasini o‘chirib bo‘lmaydi.")
+        return
     with db_lock, db() as con:
         con.execute("DELETE FROM admins WHERE user_id=?", (target,))
     bot.reply_to(message, "✅ Admin o‘chirildi.")
 
+@bot.message_handler(
+    func=lambda m: bool(m.from_user and m.from_user.id in user_states),
+    content_types=["text", "photo", "video", "document"]
+)
+def state_handler(message):
+    uid = message.from_user.id
+    state = user_states.get(uid)
+    if not state:
+        return
+    try:
+        if message.content_type != "text" and state.get("step") != "content_file":
+            safe_send(message.chat.id, "Iltimos, matn yuboring yoki /cancel yozing.")
+            return
+        text = (message.text or "").strip()
+        if text in ("⬅️ Bekor qilish", "/cancel"):
+            user_states.pop(uid, None)
+            bot.send_message(message.chat.id, "Bekor qilindi.", reply_markup=main_keyboard(uid))
+            return
+        if state["step"] in ("search", "calculator", "decorate", "qr", "translate"):
+            if message.content_type != "text":
+                safe_send(message.chat.id, "Iltimos, matn yuboring.")
+                return
+            if state["step"] == "search":
+                user_states.pop(uid, None)
+                search_content(message.chat.id, text)
+            else:
+                process_tool(message, state)
+            return
+        handle_admin_state(message, state)
+    except Exception as exc:
+        log.exception("State handler xatosi")
+        user_states.pop(uid, None)
+        safe_send(message.chat.id, f"Xatolik: {html.escape(str(exc))[:250]}\n/start ni bosing.")
+
+@bot.message_handler(content_types=["text"])
+def text_handler(message):
+    try:
+        touch_user(message.from_user)
+        uid, chat_id = message.from_user.id, message.chat.id
+        text = (message.text or "").strip()
+        if text.startswith("/"):
+            return
+        if text == "⬅️ Bosh menyu":
+            user_states.pop(uid, None)
+            send_home(chat_id, uid, False)
+            return
+        if text == "👤 Profil":
+            with db_lock, db() as con:
+                row = con.execute("SELECT joined_at FROM users WHERE user_id=?", (uid,)).fetchone()
+                count = con.execute(
+                    "SELECT COUNT(*) n FROM quiz_results WHERE user_id=?", (uid,)
+                ).fetchone()["n"]
+            joined = row["joined_at"][:10] if row and row["joined_at"] else "-"
+            bot.send_message(chat_id,
+                f"👤 <b>Profil</b>\n\n🆔 ID: <code>{uid}</code>\n"
+                f"🧩 Quiz urinishlari: <b>{count}</b>\n📅 Ro‘yxatdan o‘tgan: {joined}",
+                reply_markup=main_keyboard(uid))
+            return
+        key = section_key(text)
+        if key:
+            show_section(chat_id, uid, key)
+            return
+        bot.send_message(chat_id, "Menyudan bo‘lim tanlang yoki /start buyrug‘ini yuboring.",
+                         reply_markup=main_keyboard(uid))
+    except Exception:
+        log.exception("Text handler xatosi")
+        safe_send(message.chat.id, "Kutilmagan xatolik. Iltimos, /start ni bosing.")
+
+# -------------------- CALLBACKS --------------------
+@bot.callback_query_handler(func=lambda c: True)
+def callback_handler(call):
+    try:
+        uid = call.from_user.id
+        chat_id = call.message.chat.id if call.message else uid
+        data = call.data or ""
+
+        if data == "menu|home":
+            bot.answer_callback_query(call.id)
+            send_home(chat_id, uid, False)
+            return
+        if data == "menu|quiz":
+            bot.answer_callback_query(call.id)
+            bot.send_message(chat_id, "🧩 <b>Quiz kategoriyasini tanlang:</b>",
+                             reply_markup=quiz_category_keyboard())
+            return
+        if data == "menu|favorites":
+            bot.answer_callback_query(call.id)
+            with db_lock, db() as con:
+                rows = con.execute("""
+                    SELECT c.* FROM content c JOIN favorites f ON c.id=f.content_id
+                    WHERE f.user_id=? ORDER BY c.id DESC LIMIT 30
+                """, (uid,)).fetchall()
+            if not rows:
+                safe_send(chat_id, "⭐ Sevimlilar ro‘yxati hozircha bo‘sh.")
+            else:
+                for row in rows:
+                    send_content(chat_id, dict(row))
+            return
+        if data == "menu|search":
+            user_states[uid] = {"step": "search"}
+            bot.answer_callback_query(call.id)
+            bot.send_message(chat_id, "🔎 Qidiriladigan nomni yuboring:", reply_markup=back_keyboard())
+            return
+        if data == "menu|settings":
+            bot.answer_callback_query(call.id)
+            safe_send(chat_id, "⚙️ <b>Sozlamalar</b>\nTil: 🇺🇿 O‘zbekcha")
+            return
+        if data.startswith("section|"):
+            key = data.split("|", 1)[1]
+            bot.answer_callback_query(call.id)
+            show_section(chat_id, uid, key)
+            return
+        if data.startswith("tool|"):
+            tool = data.split("|", 1)[1]
+            if tool not in UTILITY_KEYS:
+                bot.answer_callback_query(call.id, "Bu vosita mavjud emas.")
+                return
+            bot.answer_callback_query(call.id)
+            begin_tool(chat_id, uid, tool)
+            return
+        if data.startswith("quizcat|"):
+            category = data.split("|", 1)[1]
+            if category not in QUIZ_CATEGORIES:
+                bot.answer_callback_query(call.id, "Kategoriya noto‘g‘ri.")
+                return
+            bot.answer_callback_query(call.id, "Quiz boshlanmoqda...")
+            start_quiz(chat_id, uid, category)
+            return
+        if data.startswith("quiz_restart|"):
+            category = data.split("|", 1)[1]
+            bot.answer_callback_query(call.id)
+            start_quiz(chat_id, uid, category)
+            return
+        if data == "quiz_top":
+            with db_lock, db() as con:
+                rows = con.execute("""
+                    SELECT user_id, MAX(score) score FROM quiz_results
+                    GROUP BY user_id ORDER BY score DESC LIMIT 10
+                """).fetchall()
+            lines = ["🏆 <b>TOP-10</b>"]
+            for i, row in enumerate(rows, 1):
+                lines.append(f"{i}. ID <code>{row['user_id']}</code> — {row['score']}/10")
+            bot.answer_callback_query(call.id)
+            bot.send_message(chat_id, "\n".join(lines))
+            return
+        if data.startswith("answer|"):
+            parts = data.split("|")
+            if len(parts) != 3:
+                bot.answer_callback_query(call.id, "Javob noto‘g‘ri.")
+                return
+            idx, answer = int(parts[1]), parts[2]
+            session = quiz_sessions.get(uid)
+            if not session or session["index"] != idx:
+                bot.answer_callback_query(call.id, "Bu savol muddati tugagan.")
+                return
+            q = session["items"][idx]
+            if answer == q["correct"].lower():
+                session["score"] += 1
+                response = "✅ To‘g‘ri!"
+            else:
+                response = f"❌ Noto‘g‘ri. To‘g‘ri javob: {q['correct'].upper()}"
+            if q.get("explanation"):
+                response += "\n" + q["explanation"]
+            session["index"] += 1
+            bot.answer_callback_query(call.id, response[:190])
+            try:
+                bot.edit_message_reply_markup(chat_id, call.message.message_id, reply_markup=None)
+            except Exception:
+                pass
+            send_quiz_question(chat_id, uid)
+            return
+        if data.startswith("fav|"):
+            content_id = int(data.split("|", 1)[1])
+            with db_lock, db() as con:
+                exists = con.execute("SELECT 1 FROM content WHERE id=?", (content_id,)).fetchone()
+                if not exists:
+                    bot.answer_callback_query(call.id, "Kontent topilmadi.")
+                    return
+                con.execute(
+                    "INSERT OR IGNORE INTO favorites(user_id,content_id) VALUES(?,?)",
+                    (uid, content_id)
+                )
+            bot.answer_callback_query(call.id, "Sevimlilarga qo‘shildi ⭐")
+            return
+        if data.startswith("admin|") or data.startswith("admin_delcontent|"):
+            if not is_admin(uid):
+                bot.answer_callback_query(call.id, "Ruxsat yo‘q.", show_alert=True)
+                return
+            if data == "admin|home":
+                bot.answer_callback_query(call.id)
+                admin_start(chat_id, uid)
+            elif data == "admin|addcontent":
+                bot.answer_callback_query(call.id)
+                ask_admin_content(chat_id, uid)
+            elif data == "admin|addquestion":
+                bot.answer_callback_query(call.id)
+                ask_question(chat_id, uid)
+            elif data == "admin|stats":
+                bot.answer_callback_query(call.id)
+                admin_stats(chat_id)
+            elif data == "admin|contents":
+                bot.answer_callback_query(call.id)
+                admin_contents(chat_id)
+            elif data == "admin|questions":
+                bot.answer_callback_query(call.id)
+                admin_questions(chat_id)
+            elif data == "admin|admins":
+                with db_lock, db() as con:
+                    rows = con.execute("SELECT user_id FROM admins ORDER BY user_id").fetchall()
+                bot.answer_callback_query(call.id)
+                safe_send(chat_id, "👮 <b>Admin IDlar</b>\n" +
+                          "\n".join(str(r["user_id"]) for r in rows) +
+                          "\n\nQo‘shish: <code>/addadmin ID</code>\nO‘chirish: <code>/deladmin ID</code>")
+            elif data == "admin|delete":
+                bot.answer_callback_query(call.id)
+                ask_delete_content(chat_id, uid)
+            elif data.startswith("admin_delcontent|"):
+                content_id = int(data.split("|", 1)[1])
+                with db_lock, db() as con:
+                    con.execute("DELETE FROM content WHERE id=?", (content_id,))
+                    con.execute("DELETE FROM favorites WHERE content_id=?", (content_id,))
+                bot.answer_callback_query(call.id, "Kontent o‘chirildi.")
+                safe_send(chat_id, f"🗑 #{content_id} kontent o‘chirildi.")
+            return
+        bot.answer_callback_query(call.id)
+    except Exception:
+        log.exception("Callback xatosi")
+        try:
+            bot.answer_callback_query(call.id, "Xatolik yuz berdi.")
+        except Exception:
+            pass
+
 # -------------------- WEBHOOK --------------------
 @app.get("/")
 def index():
-    return "Foydali_bot 3.0 is running", 200
+    return "Foydali_bot 3.1 is running", 200
 
 @app.get("/health")
 def health():
-    return jsonify(status="ok", bot="Foydali_bot", time=datetime.utcnow().isoformat()), 200
+    return jsonify(status="ok", bot="Foydali_bot", version="3.1",
+                   time=datetime.utcnow().isoformat()), 200
 
 @app.post("/webhook")
 def webhook():
@@ -685,9 +966,13 @@ def configure_webhook():
         if info.url != url:
             bot.remove_webhook()
             time.sleep(1)
-            bot.set_webhook(url=url, drop_pending_updates=False,
-                            secret_token=WEBHOOK_SECRET if WEBHOOK_SECRET else None)
-        log.info("Telegram bot ulandi: @%s (id=%s)", bot.get_me().username, bot.get_me().id)
+            bot.set_webhook(
+                url=url,
+                drop_pending_updates=False,
+                secret_token=WEBHOOK_SECRET if WEBHOOK_SECRET else None
+            )
+        me = bot.get_me()
+        log.info("Telegram bot ulandi: @%s (id=%s)", me.username, me.id)
         log.info("Webhook manzili: %s", url)
         log.info("Joriy webhook: %s", bot.get_webhook_info().url)
     except Exception:
