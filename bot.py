@@ -12,9 +12,15 @@ bot = telebot.TeleBot(TOKEN)
 def start(message):
     bot.reply_to(
         message,
-        "🎬 Ismoilovvv botiga xush kelibsiz!"
+        "✨ Foydali_bot ga xush kelibsiz!\n\n"
+        "🎬 Kinolar\n"
+        "🎨 Multfilmlar\n"
+        "📺 Seriallar\n"
+        "🦸 Anime\n"
+        "🎮 O‘yinlar\n\n"
+        "Tez orada yangi imkoniyatlar!"
     )
 
-print("Ismoilovvv ishga tushdi!")
+print("Foydali_bot ishga tushdi!")
 
 bot.infinity_polling(skip_pending=True)
