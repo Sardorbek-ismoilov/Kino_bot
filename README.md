@@ -1,20 +1,17 @@
-# Foydali_bot v2
+# Foydali_bot 3.0
 
-## Render
-Build Command: `pip install -r requirements.txt`
-Start Command: `gunicorn bot:app`
+## Render sozlamalari
+- Build Command: `pip install -r requirements.txt`
+- Start Command: `gunicorn --workers 1 --threads 1 --timeout 120 bot:app`
 
 ## Environment Variables
-- `BOT_TOKEN` — BotFather tokeni (hech kimga yubormang).
-- `OWNER_ID` — egasining raqamli Telegram ID raqami.
-- `RENDER_EXTERNAL_URL` — Render Web Service URL. Render odatda o'zi beradi.
+- `BOT_TOKEN` — BotFather bergan token (maxfiy, hech kimga yubormang)
+- `OWNER_ID` — bot egasining Telegram raqamli ID si
+- `RENDER_EXTERNAL_URL` — Render servisining HTTPS manzili (odatda Render avtomatik beradi)
+- `WEBHOOK_SECRET` — ixtiyoriy, maxfiy webhook kaliti
 
-## Ishga tushirish
-1. GitHub repository ichidagi `bot.py` va `requirements.txt` fayllarini almashtiring.
-2. Render Environment'da yuqoridagi uchta qiymatni tekshiring.
-3. Deploy latest commit qiling.
-4. Logs ichida `Telegram bot ulandi: @...` va `Webhook manzili: ...` yozuvlarini tekshiring.
-5. Telegram'da botga `/start` yuboring.
-
-## Eslatma
-Render Free servis faollik bo'lmasa uxlab qolishi mumkin. SQLite fayli lokal diskda saqlanadi; bepul servis qayta yaratilsa ma'lumotlar yo'qolishi mumkin.
+## Muhim
+Render Free diskidagi SQLite ma'lumotlari qayta deploy yoki servis qayta yaratilganda yo'qolishi mumkin.
+Ma'lumotlar saqlanishi kerak bo'lsa Render Persistent Disk yoki PostgreSQL ulash kerak.
+Tarjimon hozircha tayyor xabar ko'rsatadi; haqiqiy tarjima API keyingi bosqichda ulanadi.
+Quizda test boshlanishi uchun tegishli kategoriyada kamida 10 ta savol bo'lishi kerak.
