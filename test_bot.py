@@ -13,7 +13,7 @@ os.environ.update(BOT_TOKEN="111:TESTTOKEN", OWNER_ID=str(OWNER), RENDER_EXTERNA
 CALLS, FILES, BUTTONS, PROBLEMS = [], {}, set(), []
 PINNED_FILE = os.path.join(TMP, "pinned.json")
 ids = itertools.count(1)
-MENUS = ("Bo‘limlar va vositalar", "ADMIN PANEL", "Quiz kategoriyasini")
+MENUS = ("Qo‘shimcha bo‘limlar", "ADMIN PANEL", "Quiz kategoriyasini")
 
 
 class Response:
@@ -49,8 +49,12 @@ def fake(session, method, url, params=None, files=None, **kw):
     msg = {"message_id": next(ids), "date": 0, "chat": chat}
     if name == "getMe":
         result = {"id": 111, "is_bot": True, "first_name": "B", "username": "test_bot"}
+        result.update(dict.fromkeys(("can_join_groups", "can_read_all_group_messages", "supports_guest_queries",
+            "supports_inline_queries", "can_connect_to_business", "has_main_web_app", "has_topics_enabled",
+            "allows_users_to_create_topics", "has_topic_sidebar", "can_manage_bots", "supports_join_request_queries",
+            "needs_inline_query_location"), False))
     elif name == "getChat":
-        result = dict(chat, title="Kanal", username="kanal", accent_color_id=0, max_reaction_count=0)
+        result = dict(chat, title="Kanal", username="kanal", accent_color_id=0, max_reaction_count=0, accepted_gift_types={"unlimited_gifts": False, "limited_gifts": False, "unique_gifts": False, "premium_subscription": False, "gifts_from_channels": False})
         if os.path.exists(PINNED_FILE):
             result["pinned_message"] = json.load(open(PINNED_FILE, encoding="utf-8"))
     elif name == "getWebhookInfo":
@@ -136,6 +140,60 @@ def callback(uid, data):
         "message": {"message_id": 1, "date": 0, "chat": {"id": uid, "type": "private"}}}}
 
 
+def new_features(B, D, say, click, ok):
+    markups = lambda: [json.loads(p["reply_markup"]) for _, p in CALLS if p.get("reply_markup")]
+    say(5, "/start")
+    bottom = [m["keyboard"] for m in markups() if "keyboard" in m][0]
+    ok("pastki menyu", [[b["text"] for b in r] for r in bottom] == [
+        ["🏠 Bosh menu", "👤 Profil"], ["🎬 Kinolar", "📺 Seriallar"], ["🎨 Multfilmlar", "🦸 Anime"],
+        ["⭐ Sevimlilar", "ℹ️ Yordam"], ["💎 Premium", "📩 Bog‘lanish"]])
+    ok("pastki tugmalar rangli", all(b.get("style") in ("primary", "success", "danger") for r in bottom for b in r))
+    top = [b for m in markups() if "inline_keyboard" in m for r in m["inline_keyboard"] for b in r]
+    ok("yuqori menyu 4 ta", [b["text"] for b in top] == ["🧩 Quiz", "🏆 Reyting", "🎮 O‘yinlar", "🔗 QR-kod"]
+       and all(b.get("style") for b in top))
+    ok("Bosh menu salomlashuvga qaytaradi", "Assalomu alaykum" in say(5, "🏠 Bosh menu"))
+    ok("Sevimlilar tugmasi", "Sevimlilar" in say(5, "⭐ Sevimlilar"))
+    ok("Yordam tugmasi", "Yordam" in say(5, "ℹ️ Yordam"))
+
+    D.run("DELETE FROM content")
+    with D.db() as c:
+        for cid, section, title, code in ((1, "movies", "O‘rgimchak odam", 1), (2, "series", "Qasoskorlar", 2),
+                                          (3, "movies", "Qasoskorlar final", 3)):
+            c.execute("INSERT INTO content(id,section,title,code,file_id,media_type,created_at,created_by) VALUES(?,?,?,?,'v','video','2026-12-25T09:00:00',?)",
+                      (cid, section, title, code, OWNER))
+    ok("kodlar umumiy", B.next_code() == 4)
+    text = say(5, "🎬 Kinolar")
+    ok("bo‘lim kod/nom so‘raydi, chiqarib tashlamaydi", "Kodini" in text and not any(n == "sendVideo" for n, _ in CALLS))
+    say(5, "1"); ok("kod bilan", any(n == "sendVideo" for n, _ in CALLS))
+    say(5, "📺 Seriallar"); ok("boshqa bo‘lim kodi", "bo‘limida" in say(5, "1"))
+    say(5, "🎬 Kinolar"); say(5, "o'RGIMCHAK"); ok("nom, tutuq belgisiz", any(n == "sendVideo" for n, _ in CALLS))
+    ok("bo‘limsiz yozish ham qidiradi", "Topildi: 2" in say(5, "qasoskor") and not any(n == "sendVideo" for n, _ in CALLS))
+    ok("topilmadi", "topilmadi" in say(5, "zzzz"))
+    ok("yangi", "Yangi" in click(5, "new|all"))
+    ok("top", "Top" in click(5, "top|movies") and "👁" in click(5, "top|movies"))
+    click(5, "rand|series"); ok("tasodifiy", any(n == "sendVideo" for n, _ in CALLS))
+
+    click(OWNER, "admin|epadd"); say(OWNER, "2"); say(OWNER, "1")
+    for i in range(3):
+        say(OWNER, video={"file_id": f"e{i}", "file_unique_id": f"e{i}", "width": 1, "height": 1, "duration": 1})
+    say(OWNER, video={"file_id": "e9", "file_unique_id": "e9", "width": 1, "height": 1, "duration": 1}, caption="10")
+    ok("qismlar", [r["episode"] for r in B.S.episodes(2, 1)] == [1, 2, 3, 10])
+    ok("band qism", "allaqachon" in say(OWNER, video={"file_id": "x", "file_unique_id": "x", "width": 1, "height": 1, "duration": 1}, caption="1"))
+    click(OWNER, "epdone|2"); click(OWNER, "epadd|2"); say(OWNER, "2"); say(OWNER, "https://example.com/s2e1")
+    ok("fasllar", B.S.seasons(2) == [1, 2] and "Faslni" in click(5, "eps|2"))
+    ok("qismlar ro‘yxati", "1-fasl" in click(5, "eps|2|1"))
+    first = B.S.episodes(2, 1)[0]["id"]
+    click(5, f"ep|{first}"); ok("qism yuboriladi", any(n == "sendVideo" for n, _ in CALLS))
+    last = B.S.episodes(2, 1)[-1]
+    ok("fasllar orasida o‘tish", B.S.neighbours(last)[1]["id"] == B.S.episodes(2, 2)[0]["id"])
+    click(5, f"epdelyes|{first}"); ok("oddiy foydalanuvchi qism o‘chirolmaydi", B.S.episode(first) is not None)
+    click(OWNER, f"epdelyes|{first}"); ok("admin qism o‘chiradi", B.S.episode(first) is None)
+    text = click(OWNER, "admin|added")
+    ok("kim va qachon qo‘shgan", "Qasoskorlar" in text and "25.12.2026 14:00" in text and str(OWNER) in text and "Qismlar: 4" in text)
+    ok("ro‘yxat filtri", "Qasoskorlar final" not in click(OWNER, "added|series|0"))
+    click(OWNER, "delyes|2"); ok("serial o‘chsa qismlari ham", B.S.episode_count(2) == 0)
+
+
 def main():
     legacy_database(os.environ["DB_PATH"])
     import bot as B
@@ -181,7 +239,7 @@ def main():
 
     # admin: har bir bo'limga kontent
     for i, (key, label) in enumerate(B.SECTIONS.items()):
-        click(OWNER, "admin|add"); say(OWNER, label); say(OWNER, f"Nom {key}"); say(OWNER, "tavsif")
+        click(OWNER, "admin|add"); click(OWNER, f"csec|{key}"); say(OWNER, f"Nom {key}"); say(OWNER, "tavsif")
         say(OWNER, "HA"); say(OWNER, "https://example.com/v"); say(OWNER, "/done")
     ok("12 bo‘limga kontent qo‘shish", D.value("SELECT COUNT(*) FROM content") == 14)
     cid = D.value("SELECT id FROM content WHERE title='Nom books'")
@@ -226,7 +284,7 @@ def main():
     ok("blokdan chiqarish", "Pong" in say(5, "/ping"))
     click(OWNER, "admin|channel_add"); say(OWNER, "@kanal")
     click(OWNER, "channel|toggle|-100"); ok("kanal", D.value("SELECT auto_post FROM channels") == 1)
-    click(OWNER, "admin|add"); say(OWNER, "🎬 Kinolar"); say(OWNER, "Post"); say(OWNER, "-"); say(OWNER, "HA"); say(OWNER, "/skip"); say(OWNER, "/done")
+    click(OWNER, "admin|add"); click(OWNER, "csec|movies"); say(OWNER, "Post"); say(OWNER, "-"); say(OWNER, "HA"); say(OWNER, "/skip"); say(OWNER, "/done")
     ok("kanalga avtopost", D.value("SELECT COUNT(*) FROM events WHERE event='channel_post'") == 1)
     click(OWNER, "admin|premium"); say(OWNER, "5"); say(OWNER, "30"); ok("premium", "🟢" in say(5, "💎 Premium"))
     say(5, "📩 Bog‘lanish"); say(5, "savol"); ok("murojaat", D.value("SELECT COUNT(*) FROM contacts") == 1)
@@ -266,6 +324,7 @@ def main():
     ok("40 parallel foydalanuvchi", not errors and D.value("SELECT COUNT(*) FROM users") == base + 40
        and D.value("SELECT COUNT(*) FROM favorites WHERE user_id>=2000") == 40)
     ok("health", client.get("/health").status_code == 200)
+    new_features(B, D, say, click, ok)
 
     # backup -> disk o'chishi -> avtomatik tiklash
     say(OWNER, "/backup"); ok("backup pin qilindi", os.path.exists(PINNED_FILE))

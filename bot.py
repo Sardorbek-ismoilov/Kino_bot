@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Foydali_bot 4.0 — Flask webhook + SQLite + pyTelegramBotAPI."""
+"""Foydali_bot 5.0 — Flask webhook + SQLite + pyTelegramBotAPI."""
 import ast
 import hashlib
 import html
@@ -138,7 +138,7 @@ TOOL_PROMPTS = {
 }
 _LOW, _UP = string.ascii_lowercase, string.ascii_uppercase
 MONO_MAP = str.maketrans(_LOW + _UP, "".join(chr(0x1D68A + i) for i in range(26)) + "".join(chr(0x1D670 + i) for i in range(26)))
-MENU_BUTTONS = {"🎬 Kinolar", "📺 Seriallar", "🎨 Multfilmlar", "🦸 Anime", "👤 Profil", "🏠 Bosh menu",
+MENU_BUTTONS = {"⭐ Sevimlilar", "ℹ️ Yordam", "🔎 Qidirish", "🎬 Kinolar", "📺 Seriallar", "🎨 Multfilmlar", "🦸 Anime", "👤 Profil", "🏠 Bosh menu",
                 "⬅️ Bosh menyu", "💎 Premium", "📩 Bog‘lanish", "⚙️ Admin panel", "❌ Bekor qilish"}
 EDIT_FIELDS = {"title": "nomini", "description": "tavsifini (- bo‘shatadi)",
                "url": "havolasini (- bo‘shatadi)", "media": "rasm/video/hujjatini"}
@@ -149,8 +149,37 @@ def esc(value):
     return html.escape(str(value))
 
 
-def btn(text, data):
-    return types.InlineKeyboardButton(text, callback_data=data)
+LINE = "━━━━━━━━━━━━━━"
+# Telegram faqat 3 rangni qo'llaydi: ko'k (primary), yashil (success), qizil (danger).
+_DANGER = ("delyes", "delcontent", "admin|delete", "unfav", "hist|", "ublock", "channel|remove", "epdel", "bc|no")
+_SUCCESS = ("fav|", "watch|", "eps|", "ep|", "epadd", "epdone", "bc|yes", "uunblock", "admin|add", "admin|epadd")
+
+
+def style_for(data):
+    if data.startswith(_DANGER):
+        return "danger"
+    if data.startswith(_SUCCESS):
+        return "success"
+    return "primary"
+
+
+def btn(text, data, style=None):
+    return types.InlineKeyboardButton(text, callback_data=data, style=style or style_for(data))
+
+
+HOME = ("🏠 Bosh menu", "menu|home")
+
+
+def title_of(key):
+    return f"<b>{SECTIONS.get(key, esc(key))}</b>\n{LINE}"
+
+
+def local_time(stamp):
+    """Bazadagi UTC vaqtni Toshkent vaqtida ko'rsatadi."""
+    try:
+        return (datetime.fromisoformat(stamp) + timedelta(hours=5)).strftime("%d.%m.%Y %H:%M")
+    except (TypeError, ValueError):
+        return "-"
 
 
 def rows_of(items, size=2):
@@ -161,9 +190,9 @@ def rows_of(items, size=2):
     return rows
 
 
-def grid(pairs):
+def grid(items, size=2):
     k = types.InlineKeyboardMarkup(row_width=3)
-    for row in rows_of([btn(a, b) for a, b in pairs]):
+    for row in rows_of([btn(*item) for item in items], size):
         k.row(*row)
     return k
 
@@ -237,84 +266,91 @@ def use_service(chat, uid, name):
 
 
 # ---------------- Klaviaturalar ----------------
-def main_kb(uid):
-    k = types.ReplyKeyboardMarkup(resize_keyboard=True, row_width=3)
-    k.row("🎬 Kinolar", "📺 Seriallar")
-    k.row("🎨 Multfilmlar", "🦸 Anime")
-    k.row("👤 Profil", "🏠 Bosh menu")
-    k.row("💎 Premium", "📩 Bog‘lanish", *(["⚙️ Admin panel"] if is_admin(uid) else []))
+def main_kb(uid, cancel=False):
+    """Pastki menyu: doim ko'rinib turadi, tugmalar haqiqiy rangli."""
+    def key(text, style):
+        return types.KeyboardButton(text, style=style)
+    k = types.ReplyKeyboardMarkup(resize_keyboard=True, is_persistent=True, row_width=3)
+    k.row(key("🏠 Bosh menu", "primary"), key("👤 Profil", "primary"))
+    k.row(key("🎬 Kinolar", "success"), key("📺 Seriallar", "success"))
+    k.row(key("🎨 Multfilmlar", "success"), key("🦸 Anime", "success"))
+    k.row(key("⭐ Sevimlilar", "danger"), key("ℹ️ Yordam", "primary"))
+    last = [key("💎 Premium", "success"), key("📩 Bog‘lanish", "primary")]
+    if is_admin(uid):
+        last.append(key("⚙️ Admin panel", "danger"))
+    k.row(*last)
+    if cancel:
+        k.row(key("❌ Bekor qilish", "danger"))
     return k
 
 
-def back_kb():
-    k = types.ReplyKeyboardMarkup(resize_keyboard=True)
-    k.row("🏠 Bosh menu", "❌ Bekor qilish")
-    return k
+def back_kb(uid):
+    return main_kb(uid, cancel=True)
 
 
 def home_inline(uid):
-    pairs = [
-        ("🧩 Quiz", "menu|quiz"), ("🏆 Reyting", "menu|rating"),
-        ("📚 Kitoblar", "section|books"), ("📰 Yangiliklar", "section|news"),
-        ("💻 IT", "section|tech"), ("🎮 O‘yinlar", "section|games"),
-        ("💡 Faktlar", "section|facts"), ("🧠 Mantiq", "section|logic"),
-        ("🎓 Ta’lim", "section|education"), ("📖 Lug‘at", "section|dictionary"),
-        ("🌍 Tarjimon", "tool|translate"), ("🔗 QR-kod", "tool|qr"),
-        ("✍️ Matn bezash", "tool|decorate"), ("🔐 Parol", "tool|password"),
-        ("🧮 Kalkulyator", "tool|calculator"), ("🔎 Qidirish", "menu|search"),
-        ("⭐ Sevimlilar", "menu|favorites"), ("🕘 Tarix", "menu|history"),
-        ("👤 Profil", "menu|profile"), ("💎 Premium", "menu|premium"),
-        ("📩 Bog‘lanish", "menu|contact"), ("ℹ️ Yordam", "menu|help"),
-    ]
-    if is_admin(uid):
-        pairs.append(("⚙️ Admin panel", "admin|home"))
-    return grid(pairs)
+    return grid([("🧩 Quiz", "menu|quiz", "success"), ("🏆 Reyting", "menu|rating", "primary"),
+                 ("🎮 O‘yinlar", "section|games", "danger"), ("🔗 QR-kod", "tool|qr", "primary")])
 
 
 def quiz_kb():
     return grid([("🌐 Umumiy", "quizcat|Umumiy"), ("💻 IT", "quizcat|IT"),
-                 ("🎬 Kino", "quizcat|Kino"), ("🧠 Mantiq", "quizcat|Mantiq")])
+                 ("🎬 Kino", "quizcat|Kino"), ("🧠 Mantiq", "quizcat|Mantiq"), HOME])
 
 
 def admin_kb():
+    g, r, b = "success", "danger", "primary"
     return grid([
-        ("➕ Kontent qo‘shish", "admin|add"), ("📚 Kontentlar", "admin|contents"),
-        ("📝 Tahrirlash", "admin|edit"), ("🗑 O‘chirish", "admin|delete"),
-        ("✏️ Kodni o‘zgartirish", "admin|editcode"), ("🔎 Kod/nom qidirish", "admin|find"),
-        ("🕒 Kontent tarixi", "admin|history"), ("📊 Statistika", "admin|stats"),
-        ("👥 Foydalanuvchilar", "admin|users"), ("📣 Xabar yuborish", "admin|broadcast"),
-        ("🏆 Reytinglar", "admin|rating"), ("🩺 Baza holati", "admin|dbcheck"),
-        ("💾 Backup", "admin|backup"), ("📢 Kanallar", "admin|channels"),
-        ("💎 Premium boshqaruvi", "admin|premium"), ("📩 Murojaatlar", "admin|contacts"),
-        ("➕ Quiz savoli", "admin|addquestion"), ("❓ Quiz savollari", "admin|questions"),
-        ("👮 Adminlar", "admin|admins"), ("📜 Admin harakatlari", "admin|logs"),
-        ("🏠 Bosh menu", "menu|home"),
+        ("➕ Kontent qo‘shish", "admin|add", g), ("🎞 Qism qo‘shish", "admin|epadd", g),
+        ("🗂 Qo‘shilganlar", "admin|added", g), ("📝 Tahrirlash", "admin|edit", g),
+        ("✏️ Kodni o‘zgartirish", "admin|editcode", g), ("🔎 Kod/nom qidirish", "admin|find", g),
+        ("🗑 O‘chirish", "admin|delete", r), ("📊 Statistika", "admin|stats", b),
+        ("👥 Foydalanuvchilar", "admin|users", b), ("📣 Xabar yuborish", "admin|broadcast", b),
+        ("🏆 Reytinglar", "admin|rating", b), ("🩺 Baza holati", "admin|dbcheck", b),
+        ("💾 Backup", "admin|backup", b), ("📢 Kanallar", "admin|channels", b),
+        ("💎 Premium boshqaruvi", "admin|premium", b), ("📩 Murojaatlar", "admin|contacts", b),
+        ("➕ Quiz savoli", "admin|addquestion", b), ("❓ Quiz savollari", "admin|questions", b),
+        ("👮 Adminlar", "admin|admins", b), ("📜 Admin harakatlari", "admin|logs", b),
+        (*HOME, b),
     ])
 
 
-def content_kb(item):
-    return grid([("▶️ Tomosha qilish", f"watch|{item['id']}"), ("📊 Batafsil", f"detail|{item['id']}"),
-                 ("⭐ Sevimlilarga", f"fav|{item['id']}"), ("💔 Sevimlidan olish", f"unfav|{item['id']}")])
+def content_kb(item, again=False):
+    cid = item["id"]
+    buttons = []
+    if S.episode_count(cid):
+        buttons.append(("📋 Qismlar", f"eps|{cid}"))
+    if item.get("url"):
+        buttons.append(("▶️ Tomosha qilish", f"watch|{cid}"))
+    buttons += [("📊 Batafsil", f"detail|{cid}"), ("⭐ Sevimlilarga", f"fav|{cid}"),
+                ("💔 Sevimlidan olish", f"unfav|{cid}")]
+    if again:
+        buttons.append(("🎲 Yana bittasi", "rand|all"))
+    buttons.append(HOME)
+    return grid(buttons)
 
 
 # ---------------- Asosiy sahifalar ----------------
-def home(chat, uid, greet=False):
-    msg = ("Assalomu alaykum! 👋\n\nMen <b>Foydali_bot 4.0</b> — kino katalogi, bilim va foydali vositalar platformasiman."
-           "\n\n👇 Kerakli bo‘limni tanlang:" if greet else "🏠 <b>Bosh menu</b>\nKerakli bo‘limni tanlang:")
-    safe(chat, msg, reply_markup=main_kb(uid))
-    safe(chat, "✨ <b>Bo‘limlar va vositalar</b>", reply_markup=home_inline(uid))
+def home(chat, uid):
+    name = D.value("SELECT first_name FROM users WHERE user_id=?", (uid,)) or "do‘stim"
+    safe(chat, f"✨ <b>FOYDALI BOT</b> ✨\n{LINE}\nAssalomu alaykum, <b>{esc(name)}</b>! 👋\n"
+               "<blockquote>🎬 Kino, serial, multfilm va anime\n🧩 Quiz va o‘yinlar\n🔗 QR-kod</blockquote>\n"
+               "🔢 Kino <b>kodi</b> yoki <b>nomini</b> shu yerga yozing.", reply_markup=main_kb(uid))
+    safe(chat, "👇 <b>Qo‘shimcha bo‘limlar</b>", reply_markup=home_inline(uid))
 
 
 def help_text():
-    return ("/start — bosh menu\n/id — Telegram ID\n/ping — holat\n/cancel — bekor qilish\n\n"
-            "Kontentni topish: 🔎 Qidirish → nom yoki kod.")
+    return (f"ℹ️ <b>Yordam</b>\n{LINE}\n🔢 Kino topish: <b>kodini</b> yoki <b>nomini</b> yozing.\n"
+            "🎬 Bo‘lim tugmasi: Yangi, Top va Tasodifiy ham shu yerda.\n"
+            "🏠 Bosh menu: salomlashuvga qaytaradi.\n\n/start — bosh menu\n/id — Telegram ID\n"
+            "/ping — holat\n/cancel — bekor qilish")
 
 
 def premium_info(chat, uid):
     r = D.one("SELECT until_at FROM premium WHERE user_id=?", (uid,))
     status = "🟢 Faol — " + r["until_at"][:10] if r and r["until_at"] > D.now() else "⚪ Faol emas"
     safe(chat, "💎 <b>PREMIUM</b>\n\nPremium imkoniyatlar va obuna bo‘yicha admin bilan bog‘laning.\nHolat: " + status,
-         reply_markup=main_kb(uid))
+         reply_markup=grid([("📩 Bog‘lanish", "menu|contact"), HOME]))
 
 
 def profile(chat, uid):
@@ -335,7 +371,8 @@ def rating(chat):
         return [f"{i}. {esc(r['first_name'] or 'Foydalanuvchi')} — {r['total']} {unit}"
                 for i, r in enumerate(rows, 1)] or ["Hozircha natija yo‘q."]
     send_lines(chat, ["🏆 <b>TOP-10 (ball)</b>", *table(S.top_points(), "ball"), "",
-                      "🔥 <b>Eng faol foydalanuvchilar</b>", *table(S.top_active(), "marta")])
+                      "🔥 <b>Eng faol foydalanuvchilar</b>", *table(S.top_active(), "marta")],
+               reply_markup=grid([("🧩 Quiz", "menu|quiz"), HOME]))
 
 
 def show_history(chat, uid):
@@ -350,7 +387,7 @@ def show_history(chat, uid):
 def favorites_page(chat, uid, page=0):
     rows = S.favorites(uid)
     if not rows:
-        return safe(chat, "Sevimlilar bo‘sh.", reply_markup=main_kb(uid))
+        return safe(chat, "⭐ Sevimlilar bo‘sh.", reply_markup=grid([("🆕 Yangi", "new|all"), HOME]))
     pages = (len(rows) - 1) // 8 + 1
     page = max(0, min(page, pages - 1))
     k = types.InlineKeyboardMarkup()
@@ -392,49 +429,109 @@ def send_media(chat, item, caption, kb):
     return sender(chat, fid, caption=caption, reply_markup=kb)
 
 
-def send_content(chat, item, uid):
+def send_content(chat, item, uid, again=False):
     event(uid, "content_open", item["id"])
-    caption = f"<b>{esc(item.get('title') or 'Nomsiz')}</b>\n🔢 Kod: <code>{item.get('code') or item['id']}</code>"
+    icon = SECTIONS.get(item["section"], "📄").split()[0]
+    info = [f"🔢 Kod: <code>{item.get('code') or item['id']}</code>",
+            f"📂 {SECTIONS.get(item['section'], esc(item['section']))}"]
+    count = S.episode_count(item["id"])
+    if count:
+        info.append(f"🎞 Qismlar: {count}")
+    caption = f"{icon} <b>{esc(item.get('title') or 'Nomsiz')}</b>\n<blockquote>" + "\n".join(info) + "</blockquote>"
     if item.get("description"):
-        caption += "\n\n" + esc(item["description"])
+        caption += "\n" + esc(item["description"])
     try:
-        send_media(chat, item, caption, content_kb(item))
+        send_media(chat, item, caption, content_kb(item, again))
     except Exception:
         log.exception("content send failed id=%s", item["id"])
         safe(chat, "Kontentni yuborishda xatolik.")
 
 
+def show_list(chat, heading, rows, note=""):
+    """Videolarni sochib yubormaydi: ro'yxat va kod tugmalari."""
+    lines = [heading, LINE]
+    for r in rows:
+        icon = SECTIONS.get(r["section"], "📄").split()[0]
+        views = f" · 👁 {r['views']}" if "views" in r else ""
+        lines.append(f"{icon} <code>{r['code']}</code> — {esc(r['title'][:80])}{views}")
+    lines.append("\n👇 Kerakli kodni bosing:")
+    buttons = [(f"▶️ {r['code']}", f"open|{r['id']}") for r in rows] + [HOME]
+    send_lines(chat, ([note] if note else []) + lines, reply_markup=grid(buttons, 3))
+
+
+def ask_section(chat, uid, key):
+    """Bo'lim tugmasi: hamma kontentni chiqarmay, kod yoki nom so'raydi."""
+    states[uid] = {"step": "search", "section": key}
+    total = D.value("SELECT COUNT(*) FROM content WHERE section=?", (key,))
+    event(uid, "section_open", detail=key)
+    use_service(chat, uid, key)
+    safe(chat, f"{title_of(key)}\n✍️ <b>Kodini</b> yoki <b>nomini</b> yozing.\n"
+               f"<blockquote>Botda: {total} ta</blockquote>",
+         reply_markup=grid([("🆕 Yangi", f"new|{key}"), ("🔥 Top", f"top|{key}"),
+                            ("🎲 Tasodifiy", f"rand|{key}"), HOME]))
+
+
+def ask_search(chat, uid):
+    ask(chat, uid, "search", "🔎 <b>Qidiruv</b>\nKino, serial, multfilm yoki anime <b>kodi</b> yoki <b>nomini</b> yozing:")
+
+
+def discover(chat, uid, kind, key):
+    name = SECTIONS.get(key, "🎬 Barcha bo‘limlar")
+    states.pop(uid, None)
+    if kind == "rand":
+        item = S.random_item(key)
+        if item:
+            return send_content(chat, item, uid, again=key == "all")
+    else:
+        rows = S.newest(key) if kind == "new" else S.most_viewed(key)
+        if rows:
+            heading = "🆕 <b>Yangi qo‘shilganlar</b>" if kind == "new" else "🔥 <b>Top ko‘rilganlar</b>"
+            return show_list(chat, f"{heading} · {name}", rows)
+    safe(chat, "Hozircha material yo‘q.", reply_markup=grid([HOME]))
+
+
 def show_section(chat, uid, key):
     if key not in SECTIONS:
         return safe(chat, "Bo‘lim topilmadi.", reply_markup=main_kb(uid))
+    if key in S.CATALOG:
+        return ask_section(chat, uid, key)
     rows = D.all_rows("SELECT * FROM content WHERE section=? ORDER BY id DESC LIMIT 30", (key,))
     event(uid, "section_open", detail=key)
     use_service(chat, uid, key)
     if not rows:
-        return safe(chat, f"<b>{SECTIONS[key]}</b>\n\nHozircha material yo‘q.", reply_markup=main_kb(uid))
-    safe(chat, f"<b>{SECTIONS[key]}</b> — so‘nggi materiallar:", reply_markup=main_kb(uid))
-    for r in rows:
-        send_content(chat, r, uid)
+        return safe(chat, f"{title_of(key)}\nHozircha material yo‘q.", reply_markup=grid([HOME]))
+    if len(rows) == 1:
+        return send_content(chat, rows[0], uid)
+    show_list(chat, f"<b>{SECTIONS[key]}</b>", rows)
 
 
-def search_content(chat, uid, q):
+def search_content(chat, uid, q, section=None):
     q = q.strip()
     if not q:
         return safe(chat, "Qidiruv matni bo‘sh bo‘lmasin.", reply_markup=main_kb(uid))
     event(uid, "search", detail=q)
     S.add_search(uid, q)
     use_service(chat, uid, "search")
-    rows = []
+    rows, note = [], ""
     if q.isdigit() and len(q) < 12:
+        # Kodlar barcha bo'limlar uchun yagona.
         rows = D.all_rows("SELECT * FROM content WHERE code=?", (int(q),))
+        if rows and section and rows[0]["section"] != section:
+            note = f"ℹ️ Bu kod {SECTIONS.get(rows[0]['section'], 'boshqa')} bo‘limida ekan."
     if not rows:
-        rows = D.all_rows("SELECT * FROM content WHERE title LIKE ? OR description LIKE ? ORDER BY id DESC LIMIT 20",
-                          (f"%{q}%", f"%{q}%"))
+        rows = S.find_by_name(q, section)
+        if not rows and section:
+            rows = S.find_by_name(q)
+            note = "ℹ️ Bu bo‘limda yo‘q, boshqa bo‘limlardan topildi." if rows else ""
     if not rows:
-        return safe(chat, "🔍 Hech narsa topilmadi.", reply_markup=main_kb(uid))
-    safe(chat, f"🔎 Topildi: <b>{len(rows)}</b> ta material.", reply_markup=main_kb(uid))
-    for r in rows:
-        send_content(chat, r, uid)
+        states[uid] = {"step": "search", "section": section}
+        return safe(chat, "🔍 Hech narsa topilmadi. Boshqa kod yoki nom yozing.",
+                    reply_markup=grid([("🆕 Yangi", f"new|{section or 'all'}"), HOME]))
+    if len(rows) == 1:
+        if note:
+            safe(chat, note)
+        return send_content(chat, rows[0], uid)
+    show_list(chat, f"🔎 <b>Topildi: {len(rows)} ta</b>", rows, note)
 
 
 # ---------------- Quiz ----------------
@@ -460,7 +557,7 @@ def quiz_send(chat, uid):
         total = S.total_points(uid)
         safe(chat, f"🏁 <b>Test yakunlandi!</b>\nNatija: <b>{s['score']}/10</b>\n"
                    f"🪙 Yangi ball: +{s['points']} (jami {total})\n🎖 {S.level(total)}",
-             reply_markup=grid([("🔁 Qayta ishlash", f"quiz_restart|{s['cat']}"), ("🏆 TOP-10", "quiz_top")]))
+             reply_markup=grid([("🔁 Qayta ishlash", f"quiz_restart|{s['cat']}"), ("🏆 TOP-10", "quiz_top"), HOME]))
         return reward(chat, uid)
     q = s["items"][i]
     k = types.InlineKeyboardMarkup()
@@ -571,16 +668,24 @@ def process_utility(m, s):
             safe(chat, "🌍 " + esc(translate(t)), reply_markup=main_kb(uid))
     except ValueError as e:
         # Holat saqlanadi: foydalanuvchi qayta yuborishi mumkin.
-        return safe(chat, f"❌ {esc(e)}\nQayta yuboring yoki /cancel.", reply_markup=back_kb())
+        return safe(chat, f"❌ {esc(e)}\nQayta yuboring yoki /cancel.", reply_markup=back_kb(uid))
     states.pop(uid, None)
     use_service(chat, uid, step)
 
 
 # ---------------- Admin ----------------
+def admin_summary():
+    counts = {r["section"]: r["n"] for r in D.all_rows("SELECT section,COUNT(*) n FROM content GROUP BY section")}
+    return (f"🎬 Kinolar: {counts.get('movies', 0)}   📺 Seriallar: {counts.get('series', 0)}\n"
+            f"🎨 Multfilmlar: {counts.get('cartoons', 0)}   🦸 Anime: {counts.get('anime', 0)}\n"
+            f"👥 Foydalanuvchilar: {D.value('SELECT COUNT(*) FROM users')}")
+
+
 def admin_home(chat, uid):
     if not is_admin(uid):
         return safe(chat, "⛔ Ruxsat yo‘q.")
-    safe(chat, "⚙️ <b>FOYDALI_BOT 4.0 — ADMIN PANEL</b>\nKerakli bo‘limni tanlang:", reply_markup=admin_kb())
+    safe(chat, "⚙️ <b>FOYDALI_BOT 5.0 — ADMIN PANEL</b>\n━━━━━━━━━━━━━━\n" + admin_summary() +
+         "\n\nKerakli bo‘limni tanlang:", reply_markup=admin_kb())
 
 
 def admin_stats(chat):
@@ -607,17 +712,108 @@ def admin_stats(chat):
     send_lines(chat, lines)
 
 
-def admin_list(chat):
-    rows = D.all_rows("""SELECT c.code,c.title,c.section,c.created_at,c.created_by,u.username FROM content c
-                         LEFT JOIN users u ON u.user_id=c.created_by ORDER BY c.id DESC LIMIT 40""")
-    if not rows:
-        return safe(chat, "Kontentlar yo‘q.")
-    lines = ["🕒 <b>Oxirgi kontentlar (40 ta)</b>"]
+def added_page(chat, key, page=0):
+    """Admin: nima, qachon va kim qo'shgani."""
+    where, args = ("x.section=?", (key,)) if key in SECTIONS else ("1=1", ())
+    total = D.value(f"SELECT COUNT(*) FROM content x WHERE {where}", args)
+    pages = max(1, (total + 7) // 8)
+    page = max(0, min(page, pages - 1))
+    rows = D.all_rows(f"""SELECT x.*,u.username,u.first_name,
+        (SELECT COUNT(*) FROM episodes e WHERE e.content_id=x.id) parts FROM content x
+        LEFT JOIN users u ON u.user_id=x.created_by WHERE {where} ORDER BY x.id DESC LIMIT 8 OFFSET ?""",
+                      (*args, page * 8))
+    lines = [f"🗂 <b>Qo‘shilganlar</b> · {SECTIONS.get(key, 'Hammasi')}", f"Jami: {total} · sahifa {page + 1}/{pages}", LINE]
     for x in rows:
-        who = "@" + x["username"] if x["username"] else str(x["created_by"] or "noma’lum")
-        lines.append(f"#{x['code'] or '-'} — {esc(x['title'])} | {SECTIONS.get(x['section'], esc(x['section']))}\n"
-                     f"👤 {esc(who)} | {esc((x['created_at'] or '')[:16])}")
-    send_lines(chat, lines)
+        icon = SECTIONS.get(x["section"], "📄").split()[0]
+        if x["created_by"]:
+            who = esc(x["first_name"] or "Admin") + (f" (@{esc(x['username'])})" if x["username"] else "")
+            who += f" · <code>{x['created_by']}</code>"
+        else:
+            who = "noma’lum (eski yozuv)"
+        parts = f"\n🎞 Qismlar: {x['parts']}" if x["parts"] else ""
+        lines.append(f"{icon} <b>{esc(x['title'][:80])}</b> — kod <code>{x['code']}</code>\n"
+                     f"🕒 {local_time(x['created_at'])}\n👤 {who}{parts}\n")
+    if not rows:
+        lines.append("Hali hech narsa yo‘q.")
+    k = types.InlineKeyboardMarkup()
+    nav = []
+    if page > 0:
+        nav.append(btn("⬅️ Oldingi", f"added|{key}|{page - 1}"))
+    if page < pages - 1:
+        nav.append(btn("Keyingi ➡️", f"added|{key}|{page + 1}"))
+    if nav:
+        k.row(*nav)
+    filters = [("🌐 Hammasi", "all"), ("🎬 Kinolar", "movies"), ("📺 Seriallar", "series"),
+               ("🎨 Multfilmlar", "cartoons"), ("🦸 Anime", "anime")]
+    for row in rows_of([btn(a, f"added|{b}|0") for a, b in filters]):
+        k.row(*row)
+    k.row(btn("⚙️ Admin panel", "admin|home"), btn(*HOME))
+    send_lines(chat, lines, reply_markup=k)
+
+
+# ---------------- Qismlar ----------------
+def show_episodes(chat, uid, cid, season=None, page=0):
+    item = content_by("id", cid)
+    if not item:
+        return safe(chat, "Bu kontent o‘chirilgan.", reply_markup=grid([HOME]))
+    found = S.seasons(cid)
+    head = f"📺 <b>{esc(item['title'])}</b>\n{LINE}"
+    manage = [("➕ Qism qo‘shish", f"epadd|{cid}")] if is_admin(uid) else []
+    if not found:
+        return safe(chat, head + "\nHozircha qismlar yo‘q.", reply_markup=grid(manage + [HOME]))
+    if season is None and len(found) > 1:
+        buttons = [(f"📁 {n}-fasl", f"eps|{cid}|{n}") for n in found]
+        return safe(chat, head + "\nFaslni tanlang:", reply_markup=grid(buttons + manage + [HOME], 3))
+    season = season if season in found else found[0]
+    rows = S.episodes(cid, season)
+    pages = (len(rows) + 23) // 24
+    page = max(0, min(page, pages - 1))
+    k = types.InlineKeyboardMarkup()
+    for row in rows_of([btn(f"{r['episode']}-qism", f"ep|{r['id']}") for r in rows[page * 24:page * 24 + 24]], 3):
+        k.row(*row)
+    nav = []
+    if page > 0:
+        nav.append(btn("⬅️ Oldingi", f"eps|{cid}|{season}|{page - 1}"))
+    if page < pages - 1:
+        nav.append(btn("Keyingi ➡️", f"eps|{cid}|{season}|{page + 1}"))
+    if nav:
+        k.row(*nav)
+    bottom = manage + ([("📁 Fasllar", f"eps|{cid}")] if len(found) > 1 else []) + [HOME]
+    for row in rows_of([btn(*b) for b in bottom]):
+        k.row(*row)
+    safe(chat, f"{head}\n<b>{season}-fasl</b> · {len(rows)} ta qism. Tanlang:", reply_markup=k)
+
+
+def send_episode(chat, uid, eid):
+    ep = S.episode(eid)
+    item = ep and content_by("id", ep["content_id"])
+    if not item:
+        return safe(chat, "Bu qism o‘chirilgan.", reply_markup=grid([HOME]))
+    before, after = S.neighbours(ep)
+    buttons = []
+    if before:
+        buttons.append(("⬅️ Oldingi", f"ep|{before['id']}"))
+    if after:
+        buttons.append(("Keyingi ➡️", f"ep|{after['id']}"))
+    buttons.append(("📋 Qismlar", f"eps|{item['id']}|{ep['season']}"))
+    if is_admin(uid):
+        buttons.append(("🗑 Qismni o‘chirish", f"epdel|{eid}"))
+    buttons.append(HOME)
+    caption = f"📺 <b>{esc(item['title'])}</b>\n<blockquote>{ep['season']}-fasl · {ep['episode']}-qism</blockquote>"
+    if ep["url"]:
+        caption += f'\n▶️ <a href="{html.escape(ep["url"], quote=True)}">Tomosha qilish</a>'
+    event(uid, "episode_open", item["id"], f"{ep['season']}x{ep['episode']}")
+    try:
+        send_media(chat, ep, caption, grid(buttons))
+    except Exception:
+        log.exception("episode send failed id=%s", eid)
+        safe(chat, "Qismni yuborishda xatolik.")
+
+
+def ask_season(chat, uid, item):
+    known = ", ".join(str(n) for n in S.seasons(item["id"])) or "hali yo‘q"
+    ask(chat, uid, "ep_season", f"📺 <b>{esc(item['title'])}</b>\nMavjud fasllar: {known}\n"
+                                "Qaysi faslga qo‘shamiz? Raqam yuboring:", cid=item["id"])
 
 
 def db_check(chat):
@@ -681,11 +877,8 @@ def channel_menu(chat):
 
 def add_content_prompt(chat, uid):
     states[uid] = {"step": "c_section"}
-    k = types.ReplyKeyboardMarkup(resize_keyboard=True)
-    for row in rows_of(list(SECTIONS.values())):
-        k.row(*row)
-    k.row("🏠 Bosh menu", "❌ Bekor qilish")
-    safe(chat, "Kontent turini tanlang:", reply_markup=k)
+    safe(chat, "➕ <b>Yangi kontent</b>\nTurini tanlang:",
+         reply_markup=grid([(label, f"csec|{key}") for key, label in SECTIONS.items()] + [HOME]))
 
 
 def media_of(m):
@@ -730,11 +923,7 @@ def admin_state(m, s):
         states.pop(uid, None)
         return safe(chat, "Admin huquqi kerak.")
     if step == "c_section":
-        key = LABEL_TO_KEY.get(t)
-        if not key:
-            return safe(chat, "Tugmalardan bo‘lim tanlang.")
-        s.update(step="c_title", section=key)
-        safe(chat, "Kontent nomini yuboring:", reply_markup=back_kb())
+        safe(chat, "Yuqoridagi tugmalardan bo‘lim tanlang.")
     elif step == "c_title":
         if not t:
             return safe(chat, "Nom bo‘sh bo‘lmasin.")
@@ -776,7 +965,35 @@ def admin_state(m, s):
         log_admin(uid, "content_added", f"{row['code']} {row['title']}")
         safe(chat, f"✅ Saqlandi!\n{esc(row['title'])}\n🔢 Kod: <code>{row['code']}</code>", reply_markup=main_kb(uid))
         publish_channel(row)
-    elif step in ("edit_find", "edit_code", "delete_find"):
+        if row["section"] in S.CATALOG:
+            safe(chat, "Qismlari bo‘lsa, shu yerdan qo‘shing:",
+                 reply_markup=grid([("➕ Qism qo‘shish", f"epadd|{row['id']}"), ("⚙️ Admin panel", "admin|home")]))
+    elif step == "ep_season":
+        if not t.isdigit() or not 1 <= int(t) <= 99:
+            return safe(chat, "Fasl raqamini yuboring (1–99).")
+        s.update(step="ep_upload", season=int(t))
+        safe(chat, f"🎞 <b>{t}-fasl</b>: videolarni <b>bittadan, tartib bilan</b> yuboring.\n"
+                   "Raqam avtomatik beriladi. Boshqa raqam kerak bo‘lsa, video izohiga shu raqamni yozing.\n"
+                   "Video o‘rniga havola ham yuborsa bo‘ladi.",
+             reply_markup=grid([("✅ Tugatdim", f"epdone|{s['cid']}"), ("⚙️ Admin panel", "admin|home")]))
+    elif step == "ep_upload":
+        media = media_of(m)
+        url = t if t.startswith(("https://", "http://")) else ""
+        if (not media or media[1] == "photo") and not url:
+            return safe(chat, "Video (yoki hujjat, havola) yuboring.")
+        item = content_by("id", s["cid"])
+        if not item:
+            states.pop(uid, None)
+            return safe(chat, "Bu kontent o‘chirilgan.", reply_markup=main_kb(uid))
+        caption = (m.caption or "").strip()
+        number = int(caption) if caption.isdigit() and 0 < int(caption) < 10000 else None
+        number = S.add_episode(item["id"], s["season"], number, *(media or ("", "")), url, uid)
+        if number is None:
+            return safe(chat, f"❌ {s['season']}-fasl {caption}-qism allaqachon bor. Avval uni o‘chiring.")
+        log_admin(uid, "episode_added", f"{item['code']} {s['season']}x{number}")
+        safe(chat, f"✅ <b>{s['season']}-fasl {number}-qism</b> saqlandi. Keyingisini yuboring.",
+             reply_markup=grid([("✅ Tugatdim", f"epdone|{item['id']}"), ("⚙️ Admin panel", "admin|home")]))
+    elif step in ("edit_find", "edit_code", "delete_find", "ep_find"):
         item = content_by("code", int(t)) if t.isdigit() and len(t) < 13 else None
         if not item:
             return safe(chat, "Bu kod topilmadi. Kontentning raqamli kodini yuboring.")
@@ -784,6 +1001,10 @@ def admin_state(m, s):
             s.update(step="edit_code_new", old=item["code"])
             return safe(chat, f"Yangi bo‘sh kodni kiriting. Hozirgi: {item['code']}")
         states.pop(uid, None)
+        if step == "ep_find":
+            if item["section"] not in S.CATALOG:
+                return safe(chat, "Qism faqat kino, serial, multfilm va animega qo‘shiladi.")
+            return ask_season(chat, uid, item)
         if step == "delete_find":
             return confirm_delete(chat, item)
         safe(chat, f"📝 <b>{esc(item['title'])}</b>\nNimani tahrirlaysiz?",
@@ -881,7 +1102,7 @@ def confirm_delete(chat, item):
 
 def ask(chat, uid, step, text, **extra):
     states[uid] = {"step": step, **extra}
-    safe(chat, text, reply_markup=back_kb())
+    safe(chat, text, reply_markup=back_kb(uid))
 
 
 def admin_callback(call, chat, uid, d):
@@ -896,6 +1117,7 @@ def admin_callback(call, chat, uid, d):
         "admin|channel_add": ("channel_add", "Kanal @username yoki -100... ID sini yuboring:"),
         "admin|premium": ("premium_user", "Premium beriladigan foydalanuvchi ID sini yuboring:"),
         "admin|broadcast": ("broadcast", "Barchaga yuboriladigan xabarni (matn yoki media) yuboring:"),
+        "admin|epadd": ("ep_find", "🎞 Serial yoki anime <b>kodini</b> yuboring:"),
     }
     if d in prompts:
         ask(chat, uid, *prompts[d])
@@ -906,8 +1128,9 @@ def admin_callback(call, chat, uid, d):
         add_content_prompt(chat, uid)
     elif d == "admin|stats":
         admin_stats(chat)
-    elif d in ("admin|contents", "admin|history"):
-        admin_list(chat)
+    elif d in ("admin|added", "admin|contents", "admin|history"):
+        states.pop(uid, None)
+        added_page(chat, "all")
     elif d == "admin|rating":
         rating(chat)
     elif d == "admin|dbcheck":
@@ -954,7 +1177,7 @@ def admin_callback(call, chat, uid, d):
 def start(m):
     uid = m.from_user.id
     states.pop(uid, None)
-    home(m.chat.id, uid, True)
+    home(m.chat.id, uid)
     arg = (m.text or "").split(maxsplit=1)
     if len(arg) > 1 and arg[1].startswith("code_"):
         code = arg[1][5:]
@@ -1062,12 +1285,7 @@ def restore_help(m):
 
 
 def is_menu_press(m):
-    text = (m.text or "").strip()
-    state = states.get(m.from_user.id)
-    # Admin kontent turini tanlayotganda "🎬 Kinolar" menyu emas, javob hisoblanadi.
-    if state and state["step"] == "c_section" and text in LABEL_TO_KEY:
-        return False
-    return text in MENU_BUTTONS
+    return (m.text or "").strip() in MENU_BUTTONS
 
 
 @bot.message_handler(func=lambda m: m.from_user.id in states and not is_menu_press(m),
@@ -1078,7 +1296,7 @@ def state_handler(m):
     if not s:
         return
     step = s["step"]
-    if m.content_type != "text" and step not in ("c_media", "edit_field", "broadcast"):
+    if m.content_type != "text" and step not in ("c_media", "edit_field", "broadcast", "ep_upload"):
         return safe(m.chat.id, "Matn yuboring yoki /cancel.")
     try:
         if step in TOOL_PROMPTS:
@@ -1088,7 +1306,7 @@ def state_handler(m):
         elif step == "search":
             # Qidiruv hamma uchun ochiq, admin tekshiruvidan o'tmaydi.
             states.pop(uid, None)
-            search_content(m.chat.id, uid, m.text or "")
+            search_content(m.chat.id, uid, m.text or "", s.get("section"))
         else:
             admin_state(m, s)
     except Exception:
@@ -1117,6 +1335,12 @@ def text_handler(m):
     states.pop(uid, None)
     if t in ("🏠 Bosh menu", "⬅️ Bosh menyu", "❌ Bekor qilish"):
         return home(chat, uid)
+    if t == "🔎 Qidirish":
+        return ask_search(chat, uid)
+    if t == "⭐ Sevimlilar":
+        return favorites_page(chat, uid)
+    if t == "ℹ️ Yordam":
+        return safe(chat, help_text(), reply_markup=grid([HOME]))
     if t == "👤 Profil":
         return profile(chat, uid)
     if t == "💎 Premium":
@@ -1127,7 +1351,9 @@ def text_handler(m):
         return admin_home(chat, uid)
     if t in LABEL_TO_KEY:
         return show_section(chat, uid, LABEL_TO_KEY[t])
-    safe(chat, "Menyudan bo‘lim tanlang yoki 🔎 Qidirish tugmasidan foydalaning.", reply_markup=main_kb(uid))
+    # Oddiy matn: kod yoki nom sifatida qidiriladi (guruhlarda javob bermaydi).
+    if m.chat.type == "private" and t:
+        search_content(chat, uid, t)
 
 
 # ---------------- Callbacklar ----------------
@@ -1162,7 +1388,7 @@ def handle_callback(call):
         elif arg == "quiz":
             safe(chat, "🧩 Quiz kategoriyasini tanlang:", reply_markup=quiz_kb())
         elif arg == "search":
-            ask(chat, uid, "search", "🔎 Kino nomi yoki raqamli kodni yuboring:")
+            ask_search(chat, uid)
         elif arg == "favorites":
             favorites_page(chat, uid)
         elif arg == "premium":
@@ -1176,10 +1402,20 @@ def handle_callback(call):
         elif arg == "history":
             show_history(chat, uid)
         elif arg == "help":
-            safe(chat, help_text())
+            safe(chat, help_text(), reply_markup=grid([HOME]))
     elif kind == "section":
         ack(call)
         show_section(chat, uid, arg)
+    elif kind in ("new", "top", "rand"):
+        ack(call)
+        discover(chat, uid, kind, arg)
+    elif kind == "eps":
+        ack(call)
+        parts = [int(x) for x in arg.split("|")]
+        show_episodes(chat, uid, *parts)
+    elif kind == "ep":
+        ack(call)
+        send_episode(chat, uid, int(arg))
     elif kind in ("quizcat", "quiz_restart"):
         ack(call)
         quiz_start(chat, uid, arg)
@@ -1226,7 +1462,8 @@ def handle_callback(call):
             S.clear_history(uid)
             changed()
             safe(chat, "🧹 Tarix tozalandi.", reply_markup=main_kb(uid))
-    elif kind in ("admin", "channel", "delcontent", "delyes", "ed", "ublock", "uunblock", "uprem", "bc"):
+    elif kind in ("admin", "channel", "delcontent", "delyes", "ed", "ublock", "uunblock", "uprem", "bc",
+                  "csec", "added", "epadd", "epdone", "epdel", "epdelyes"):
         privileged(call, chat, uid, d, kind, arg)
     else:
         ack(call)
@@ -1239,7 +1476,33 @@ def privileged(call, chat, uid, d, kind, arg):
     if kind == "admin":
         return admin_callback(call, chat, uid, d)
     ack(call)
-    if kind == "channel":
+    if kind == "csec":
+        if arg in SECTIONS:
+            ask(chat, uid, "c_title", f"{title_of(arg)}\nKontent nomini yuboring:", section=arg)
+    elif kind == "added":
+        key, page = arg.split("|")
+        added_page(chat, key, int(page))
+    elif kind == "epadd":
+        item = content_by("id", int(arg))
+        ask_season(chat, uid, item) if item else safe(chat, "Kontent topilmadi.")
+    elif kind == "epdone":
+        states.pop(uid, None)
+        safe(chat, f"✅ Tayyor. Jami qismlar: {S.episode_count(int(arg))}", reply_markup=main_kb(uid))
+        show_episodes(chat, uid, int(arg))
+    elif kind == "epdel":
+        ep = S.episode(int(arg))
+        if not ep:
+            return safe(chat, "Qism topilmadi.")
+        safe(chat, f"🗑 {ep['season']}-fasl {ep['episode']}-qism o‘chirilsinmi?",
+             reply_markup=grid([("✅ Ha, o‘chirish", f"epdelyes|{arg}"), HOME]))
+    elif kind == "epdelyes":
+        ep = S.episode(int(arg))
+        if not ep:
+            return safe(chat, "Qism allaqachon o‘chirilgan.")
+        D.run("DELETE FROM episodes WHERE id=?", (ep["id"],))
+        log_admin(uid, "episode_deleted", f"content={ep['content_id']} {ep['season']}x{ep['episode']}")
+        show_episodes(chat, uid, ep["content_id"], ep["season"])
+    elif kind == "channel":
         action, cid = arg.split("|", 1)
         if action == "toggle":
             D.run("UPDATE channels SET auto_post=CASE auto_post WHEN 1 THEN 0 ELSE 1 END WHERE chat_id=?", (cid,))
@@ -1259,6 +1522,7 @@ def privileged(call, chat, uid, d, kind, arg):
         with D.db() as c:
             c.execute("DELETE FROM content WHERE id=?", (item["id"],))
             c.execute("DELETE FROM favorites WHERE content_id=?", (item["id"],))
+            c.execute("DELETE FROM episodes WHERE content_id=?", (item["id"],))
         log_admin(uid, "content_deleted", f"{item['code']} {item['title']}")
         safe(chat, f"🗑 {item['code']} kodli kontent o‘chirildi.", reply_markup=main_kb(uid))
     elif kind == "ed":
@@ -1305,7 +1569,7 @@ def user_lock(uid):
 
 @app.get("/")
 def index():
-    return "Foydali_bot 4.0 is running", 200
+    return "Foydali_bot 5.0 is running", 200
 
 
 @app.get("/health")
@@ -1315,7 +1579,7 @@ def health():
     except Exception:
         log.exception("health check")
         return jsonify(status="error"), 500
-    return jsonify(status="ok", bot="Foydali_bot", version="4.0", time=D.now()), 200
+    return jsonify(status="ok", bot="Foydali_bot", version="5.0", time=D.now()), 200
 
 
 @app.post("/webhook")

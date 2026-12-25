@@ -117,3 +117,79 @@ def top_active(limit=10):
     return D.all_rows("""SELECT s.user_id,u.first_name,COUNT(*) total FROM service_history s
         LEFT JOIN users u ON u.user_id=s.user_id WHERE COALESCE(u.blocked,0)=0
         GROUP BY s.user_id ORDER BY total DESC,s.user_id LIMIT ?""", (limit,))
+
+
+# ---------- Katalog ----------
+CATALOG = ("movies", "series", "cartoons", "anime")
+
+
+def _where(section):
+    keys = (section,) if section in CATALOG else CATALOG
+    return f"x.section IN ({','.join('?' * len(keys))})", keys
+
+
+def newest(section, limit=10):
+    where, keys = _where(section)
+    return D.all_rows(f"SELECT x.* FROM content x WHERE {where} ORDER BY x.id DESC LIMIT ?", (*keys, limit))
+
+
+def most_viewed(section, limit=10):
+    where, keys = _where(section)
+    return D.all_rows(f"""SELECT x.*,COUNT(e.id) views FROM content x
+        LEFT JOIN events e ON e.content_id=x.id AND e.event='content_open'
+        WHERE {where} GROUP BY x.id ORDER BY views DESC,x.id DESC LIMIT ?""", (*keys, limit))
+
+
+def random_item(section):
+    where, keys = _where(section)
+    return D.one(f"SELECT x.* FROM content x WHERE {where} ORDER BY RANDOM() LIMIT 1", keys)
+
+
+def find_by_name(query, section=None, limit=30):
+    needle = D.norm(query).strip()
+    if not needle:
+        return []
+    sql = "SELECT * FROM content WHERE (norm(title) LIKE ? OR norm(description) LIKE ?)"
+    args = [f"%{needle}%", f"%{needle}%"]
+    if section:
+        sql += " AND section=?"
+        args.append(section)
+    sql += " ORDER BY norm(title) LIKE ? DESC, id DESC LIMIT ?"
+    return D.all_rows(sql, (*args, f"%{needle}%", limit))
+
+
+# ---------- Qismlar ----------
+def episode_count(cid):
+    return D.value("SELECT COUNT(*) FROM episodes WHERE content_id=?", (cid,))
+
+
+def seasons(cid):
+    return [r["season"] for r in D.all_rows("SELECT DISTINCT season FROM episodes WHERE content_id=? ORDER BY season", (cid,))]
+
+
+def episodes(cid, season):
+    return D.all_rows("SELECT * FROM episodes WHERE content_id=? AND season=? ORDER BY episode", (cid, season))
+
+
+def episode(eid):
+    return D.one("SELECT * FROM episodes WHERE id=?", (eid,))
+
+
+def neighbours(item):
+    """Oldingi va keyingi qism (fasllar orasida ham)."""
+    before = D.one("""SELECT id FROM episodes WHERE content_id=? AND (season<? OR (season=? AND episode<?))
+        ORDER BY season DESC,episode DESC LIMIT 1""", (item["content_id"], item["season"], item["season"], item["episode"]))
+    after = D.one("""SELECT id FROM episodes WHERE content_id=? AND (season>? OR (season=? AND episode>?))
+        ORDER BY season,episode LIMIT 1""", (item["content_id"], item["season"], item["season"], item["episode"]))
+    return before, after
+
+
+def add_episode(cid, season, number, file_id, media_type, url, uid):
+    """number=None bo'lsa navbatdagisi beriladi. Band bo'lsa None qaytadi."""
+    with D.db() as c:
+        if number is None:
+            number = (c.execute("SELECT MAX(episode) FROM episodes WHERE content_id=? AND season=?",
+                                (cid, season)).fetchone()[0] or 0) + 1
+        done = c.execute("""INSERT OR IGNORE INTO episodes(content_id,season,episode,file_id,media_type,url,created_at,created_by)
+            VALUES(?,?,?,?,?,?,?,?)""", (cid, season, number, file_id, media_type, url, D.now(), uid)).rowcount
+    return number if done else None

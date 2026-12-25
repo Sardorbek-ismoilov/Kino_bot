@@ -2,6 +2,7 @@
 """SQLite: ulanish, xavfsiz migratsiya, backup va tiklash."""
 import logging
 import os
+import re
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -11,7 +12,7 @@ log = logging.getLogger("foydali_bot.db")
 
 DB_PATH = os.getenv("DB_PATH", "foydali_bot.db")
 BACKUP_DIR = os.getenv("BACKUP_DIR") or os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "backups")
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 LOCK = threading.RLock()
 
 
@@ -19,10 +20,16 @@ def now():
     return datetime.utcnow().isoformat(timespec="seconds")
 
 
+def norm(text):
+    """Qidiruv uchun: katta-kichik harf va tutuq belgisi farqi yo'qoladi."""
+    return re.sub("[\u2018\u2019\u02bb\u02bc'`\u00b4]", "", text or "").casefold()
+
+
 def _open(path):
     conn = sqlite3.connect(path, timeout=30, check_same_thread=False, isolation_level=None)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout=30000")
+    conn.create_function("norm", 1, norm, deterministic=True)
     return conn
 
 
@@ -85,6 +92,7 @@ TABLES = {
     "achievements": "code TEXT PRIMARY KEY,icon TEXT,title TEXT,description TEXT",
     "user_achievements": "user_id INTEGER,code TEXT,earned_at TEXT,PRIMARY KEY(user_id,code)",
     "user_points": "id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER,points INTEGER,ref TEXT,reason TEXT,created_at TEXT,UNIQUE(user_id,ref)",
+    "episodes": "id INTEGER PRIMARY KEY AUTOINCREMENT,content_id INTEGER,season INTEGER,episode INTEGER,file_id TEXT,media_type TEXT,url TEXT,created_at TEXT,created_by INTEGER,UNIQUE(content_id,season,episode)",
     "processed_updates": "update_id INTEGER PRIMARY KEY,created_at TEXT",
 }
 
@@ -219,7 +227,8 @@ def migrate(owner_id):
                 conn.execute("INSERT OR REPLACE INTO achievements(code,icon,title,description) VALUES(?,?,?,?)", row)
 
             version = conn.execute("PRAGMA user_version").fetchone()[0]
-            if version < SCHEMA_VERSION:
+            # Bir martalik ko'chirish: faqat 4.0 dan oldingi bazalar uchun.
+            if version < 4:
                 # Eski qidiruvlar va eng yaxshi quiz natijalari yangi jadvallarga ko'chiriladi.
                 conn.execute("""INSERT INTO search_history(user_id,query,created_at)
                     SELECT user_id,detail,created_at FROM events WHERE event='search'""")

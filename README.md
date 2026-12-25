@@ -1,25 +1,14 @@
-# Foydali_bot 4.0
+# Foydali_bot 5.0
 
-## ⚠️ Deploy qilishdan OLDIN
-Render **bepul** tarifida fayllar har deploy, restart va uyquga ketishda o‘chadi
-(https://render.com/docs/free). Ya’ni eski botning bazasi ham saqlanmaydi.
+## 4.0 dan 5.0 ga yangilash
+1. Botga `/backup` yuboring va yangi pin qilingan xabar chiqqanini tekshiring.
+2. GitHub’da **bitta commit**da almashtiring: `bot.py`, `database.py`, `services.py`, `requirements.txt`.
+   (`cloud.py` o‘zgarmagan.)
+3. Render → **Manual Deploy → Deploy latest commit** (Auto-Deploy yoqilgan bo‘lsa o‘zi boshlanadi).
+4. Deploy tugaguncha kontent qo‘shmang. Keyin botga `/start` yuboring.
 
-- **Pullik tarif + disk:** eski `DB_PATH` qiymatini o‘zgartirmang. Ehtiyot uchun
-  Render Shell orqali `.db` faylni nusxalab oling.
-- **Bepul tarif:** eski kodda bazani yuklab olish buyrug‘i yo‘q. `.db` nusxangiz bo‘lsa,
-  deploydan keyin botga hujjat qilib yuboring va izohiga `/restore` yozing.
-
-## O‘rnatish
-1. GitHub repodagi `bot.py`, `requirements.txt` ni yangilang va `database.py`,
-   `services.py`, `cloud.py` ni qo‘shing (hammasi bitta papkada). `.db` faylni o‘chirmang.
-2. Render → xizmatingiz → Settings → Start Command:
-   `gunicorn bot:app --workers 1 --threads 8 --timeout 120`
-3. Environment: `BOT_TOKEN`, `OWNER_ID` (eskisi qoladi), `WEBHOOK_SECRET` (ixtiyoriy).
-   `RENDER_EXTERNAL_URL` ni Render o‘zi beradi.
-4. **Manual Deploy → Deploy latest commit**.
-5. Botga `/start`, so‘ng `/backup` yuboring.
-
-`render.yaml` faqat yangi xizmat ochayotganlar uchun.
+## Qismlar qo‘shish
+Admin panel → 🎞 Qism qo‘shish → kod → fasl raqami → videolarni bittadan yuboring → ✅ Tugatdim.
 
 ## Zaxira qanday ishlaydi
 - Bot bazani sizning chatingizga yuborib **pin** qiladi (o‘zgarish bo‘lsa, taxminan har 10 daqiqada).
