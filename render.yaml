@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: foydali-bot
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    # workers faqat 1 bo'lsin: suhbat holati xotirada saqlanadi.
+    startCommand: gunicorn bot:app --workers 1 --threads 8 --timeout 120
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: BOT_TOKEN
+        sync: false
+      - key: OWNER_ID
+        sync: false
+      - key: WEBHOOK_SECRET
+        generateValue: true
+      # Pullik tarifda disk ulasangiz: DB_PATH=/var/data/foydali_bot.db
