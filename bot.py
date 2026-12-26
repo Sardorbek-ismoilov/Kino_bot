@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Foydali_bot 5.0 — Flask webhook + SQLite + pyTelegramBotAPI."""
+"""Foydali_bot 6.0 — Flask webhook + SQLite + pyTelegramBotAPI."""
 import ast
 import hashlib
 import html
@@ -9,6 +9,7 @@ import os
 import random
 import re
 import string
+import sys
 import threading
 import time
 import urllib.parse
@@ -24,6 +25,7 @@ from flask import Flask, jsonify, request
 from telebot import apihelper, types
 
 import database as D
+import groups
 import services as S
 from cloud import CloudBackup
 
@@ -118,6 +120,7 @@ bot = telebot.TeleBot(BOT_TOKEN, threaded=False, parse_mode="HTML")
 cloud = CloudBackup(bot, OWNER_ID)
 states, quiz_sessions = {}, {}
 _user_locks, _locks_guard = {}, threading.Lock()
+groups.setup(sys.modules[__name__])
 
 # ---------------- Konstantalar ----------------
 SECTIONS = {
@@ -168,6 +171,11 @@ def btn(text, data, style=None):
 
 
 HOME = ("🏠 Bosh menu", "menu|home")
+
+
+def is_num(text):
+    """Faqat oddiy 0-9 raqamlar va bazaga sig'adigan uzunlik ('²' yoki ulkan son emas)."""
+    return bool(re.fullmatch(r"[0-9]{1,15}", text or ""))
 
 
 def title_of(key):
@@ -289,8 +297,13 @@ def back_kb(uid):
 
 
 def home_inline(uid):
-    return grid([("🧩 Quiz", "menu|quiz", "success"), ("🏆 Reyting", "menu|rating", "primary"),
-                 ("🎮 O‘yinlar", "section|games", "danger"), ("🔗 QR-kod", "tool|qr", "primary")])
+    k = grid([("🧩 Quiz", "menu|quiz", "success"), ("🏆 Reyting", "menu|rating", "primary"),
+              ("🎮 O‘yinlar", "section|games", "danger"), ("🔗 QR-kod", "tool|qr", "primary")])
+    try:
+        k.row(*groups.add_buttons())
+    except Exception:
+        log.warning("guruh tugmalari qo'shilmadi", exc_info=True)
+    return k
 
 
 def quiz_kb():
@@ -307,7 +320,7 @@ def admin_kb():
         ("🗑 O‘chirish", "admin|delete", r), ("📊 Statistika", "admin|stats", b),
         ("👥 Foydalanuvchilar", "admin|users", b), ("📣 Xabar yuborish", "admin|broadcast", b),
         ("🏆 Reytinglar", "admin|rating", b), ("🩺 Baza holati", "admin|dbcheck", b),
-        ("💾 Backup", "admin|backup", b), ("📢 Kanallar", "admin|channels", b),
+        ("💾 Backup", "admin|backup", b), ("👥 Guruh va kanallar", "g|list", b),
         ("💎 Premium boshqaruvi", "admin|premium", b), ("📩 Murojaatlar", "admin|contacts", b),
         ("➕ Quiz savoli", "admin|addquestion", b), ("❓ Quiz savollari", "admin|questions", b),
         ("👮 Adminlar", "admin|admins", b), ("📜 Admin harakatlari", "admin|logs", b),
@@ -460,15 +473,39 @@ def show_list(chat, heading, rows, note=""):
 
 
 def ask_section(chat, uid, key):
-    """Bo'lim tugmasi: hamma kontentni chiqarmay, kod yoki nom so'raydi."""
-    states[uid] = {"step": "search", "section": key}
-    total = D.value("SELECT COUNT(*) FROM content WHERE section=?", (key,))
+    """Bo'lim tugmasi: nomi va kodlari bilan ro'yxat; kod yoki nom yozsa ham bo'ladi."""
     event(uid, "section_open", detail=key)
     use_service(chat, uid, key)
-    safe(chat, f"{title_of(key)}\n✍️ <b>Kodini</b> yoki <b>nomini</b> yozing.\n"
-               f"<blockquote>Botda: {total} ta</blockquote>",
-         reply_markup=grid([("🆕 Yangi", f"new|{key}"), ("🔥 Top", f"top|{key}"),
-                            ("🎲 Tasodifiy", f"rand|{key}"), HOME]))
+    catalog_page(chat, uid, key)
+
+
+def catalog_page(chat, uid, key, page=0):
+    if key not in S.CATALOG:
+        return
+    states[uid] = {"step": "search", "section": key}
+    total = D.value("SELECT COUNT(*) FROM content WHERE section=?", (key,))
+    pages = max(1, (total + 14) // 15)
+    page = max(0, min(page, pages - 1))
+    rows = D.all_rows("""SELECT x.*,(SELECT COUNT(*) FROM episodes e WHERE e.content_id=x.id) parts
+        FROM content x WHERE section=? ORDER BY code LIMIT 15 OFFSET ?""", (key, page * 15))
+    lines = [title_of(key), f"Jami: <b>{total}</b> · sahifa {page + 1}/{pages}", ""]
+    for r in rows:
+        parts = f" · {r['parts']} qism" if r["parts"] else ""
+        lines.append(f"<code>{r['code']}</code> ┃ {esc(r['title'][:60])}{parts}")
+    lines.append("\n✍️ <b>Kod</b> yoki <b>nom</b> yozing, yoki kodni bosing:" if rows else "Hozircha hech narsa qo‘shilmagan.")
+    k = types.InlineKeyboardMarkup()
+    for row in rows_of([btn(f"▶️ {r['code']}", f"open|{r['id']}", "success") for r in rows], 3):
+        k.row(*row)
+    nav = []
+    if page > 0:
+        nav.append(btn("⬅️ Oldingi", f"list|{key}|{page - 1}"))
+    if page < pages - 1:
+        nav.append(btn("Keyingi ➡️", f"list|{key}|{page + 1}"))
+    if nav:
+        k.row(*nav)
+    k.row(btn("🆕 Yangi", f"new|{key}"), btn("🔥 Top", f"top|{key}"), btn("🎲 Tasodifiy", f"rand|{key}"))
+    k.row(btn(*HOME))
+    send_lines(chat, lines, reply_markup=k)
 
 
 def ask_search(chat, uid):
@@ -513,7 +550,7 @@ def search_content(chat, uid, q, section=None):
     S.add_search(uid, q)
     use_service(chat, uid, "search")
     rows, note = [], ""
-    if q.isdigit() and len(q) < 12:
+    if is_num(q) and len(q) < 12:
         # Kodlar barcha bo'limlar uchun yagona.
         rows = D.all_rows("SELECT * FROM content WHERE code=?", (int(q),))
         if rows and section and rows[0]["section"] != section:
@@ -536,7 +573,7 @@ def search_content(chat, uid, q, section=None):
 
 # ---------------- Quiz ----------------
 def quiz_start(chat, uid, cat):
-    rows = D.all_rows("SELECT * FROM questions WHERE category='Umumiy' OR category=? ORDER BY RANDOM() LIMIT 10", (cat,))
+    rows = S.quiz_pick(uid, cat)
     if len(rows) < 10:
         return safe(chat, f"Bu kategoriyada 10 ta savol yo‘q. Hozir: {len(rows)} ta.")
     quiz_sessions[uid] = {"items": rows, "i": 0, "score": 0, "cat": cat, "points": 0}
@@ -560,6 +597,7 @@ def quiz_send(chat, uid):
              reply_markup=grid([("🔁 Qayta ishlash", f"quiz_restart|{s['cat']}"), ("🏆 TOP-10", "quiz_top"), HOME]))
         return reward(chat, uid)
     q = s["items"][i]
+    S.mark_seen(uid, q["id"])
     k = types.InlineKeyboardMarkup()
     for x in "abcd":
         k.row(btn(f"{x.upper()}) {q[x]}"[:60], f"answer|{i}|{x}"))
@@ -578,7 +616,7 @@ def quiz_answer(call, chat, uid, index, letter):
         if S.add_points(uid, S.POINTS_PER_QUESTION, f"q:{q['id']}", "Quiz javobi"):
             s["points"] += S.POINTS_PER_QUESTION
     s["i"] += 1
-    ack(call, "✅ To‘g‘ri!" if ok else f"❌ Noto‘g‘ri. To‘g‘risi: {correct.upper()}")
+    ack(call, "✅ To‘g‘ri!" if ok else f"❌ Noto‘g‘ri. To‘g‘risi: {q[correct]}"[:190])
     try:
         bot.edit_message_reply_markup(chat, call.message.message_id, reply_markup=None)
     except Exception:
@@ -684,7 +722,7 @@ def admin_summary():
 def admin_home(chat, uid):
     if not is_admin(uid):
         return safe(chat, "⛔ Ruxsat yo‘q.")
-    safe(chat, "⚙️ <b>FOYDALI_BOT 5.0 — ADMIN PANEL</b>\n━━━━━━━━━━━━━━\n" + admin_summary() +
+    safe(chat, "⚙️ <b>FOYDALI_BOT 6.0 — ADMIN PANEL</b>\n━━━━━━━━━━━━━━\n" + admin_summary() +
          "\n\nKerakli bo‘limni tanlang:", reply_markup=admin_kb())
 
 
@@ -838,6 +876,7 @@ def channel_connect(chat, uid, identifier):
             old = c.execute("SELECT auto_post FROM channels WHERE chat_id=?", (str(ch.id),)).fetchone()
             c.execute("INSERT OR REPLACE INTO channels(chat_id,title,username,added_by,added_at,auto_post) VALUES(?,?,?,?,?,?)",
                       (str(ch.id), ch.title or "", ch.username or "", uid, D.now(), old["auto_post"] if old else 0))
+        groups.upsert(ch, uid)
         log_admin(uid, "channel_connected", str(ch.id))
         safe(chat, f"✅ Kanal ulandi!\n<b>{esc(ch.title or '')}</b>\nID: <code>{ch.id}</code>\nUsername: @{esc(ch.username or '-')}")
     except Exception:
@@ -936,7 +975,7 @@ def admin_state(m, s):
     elif step == "c_code":
         if t.lower() in ("ha", "ok", "qabul", "yes"):
             code = s["suggested"]
-        elif t.isdigit() and 0 < int(t) < 10 ** 12:
+        elif is_num(t) and 0 < int(t) < 10 ** 12:
             code = int(t)
         else:
             return safe(chat, "Musbat raqam kiriting yoki HA deb yuboring.")
@@ -969,7 +1008,7 @@ def admin_state(m, s):
             safe(chat, "Qismlari bo‘lsa, shu yerdan qo‘shing:",
                  reply_markup=grid([("➕ Qism qo‘shish", f"epadd|{row['id']}"), ("⚙️ Admin panel", "admin|home")]))
     elif step == "ep_season":
-        if not t.isdigit() or not 1 <= int(t) <= 99:
+        if not is_num(t) or not 1 <= int(t) <= 99:
             return safe(chat, "Fasl raqamini yuboring (1–99).")
         s.update(step="ep_upload", season=int(t))
         safe(chat, f"🎞 <b>{t}-fasl</b>: videolarni <b>bittadan, tartib bilan</b> yuboring.\n"
@@ -986,7 +1025,7 @@ def admin_state(m, s):
             states.pop(uid, None)
             return safe(chat, "Bu kontent o‘chirilgan.", reply_markup=main_kb(uid))
         caption = (m.caption or "").strip()
-        number = int(caption) if caption.isdigit() and 0 < int(caption) < 10000 else None
+        number = int(caption) if is_num(caption) and 0 < int(caption) < 10000 else None
         number = S.add_episode(item["id"], s["season"], number, *(media or ("", "")), url, uid)
         if number is None:
             return safe(chat, f"❌ {s['season']}-fasl {caption}-qism allaqachon bor. Avval uni o‘chiring.")
@@ -994,7 +1033,7 @@ def admin_state(m, s):
         safe(chat, f"✅ <b>{s['season']}-fasl {number}-qism</b> saqlandi. Keyingisini yuboring.",
              reply_markup=grid([("✅ Tugatdim", f"epdone|{item['id']}"), ("⚙️ Admin panel", "admin|home")]))
     elif step in ("edit_find", "edit_code", "delete_find", "ep_find"):
-        item = content_by("code", int(t)) if t.isdigit() and len(t) < 13 else None
+        item = content_by("code", int(t)) if is_num(t) and len(t) < 13 else None
         if not item:
             return safe(chat, "Bu kod topilmadi. Kontentning raqamli kodini yuboring.")
         if step == "edit_code":
@@ -1011,7 +1050,7 @@ def admin_state(m, s):
              reply_markup=grid([("Nomi", f"ed|{item['id']}|title"), ("Tavsifi", f"ed|{item['id']}|description"),
                                 ("Havolasi", f"ed|{item['id']}|url"), ("Mediasi", f"ed|{item['id']}|media")]))
     elif step == "edit_code_new":
-        if not t.isdigit() or not 0 < int(t) < 10 ** 12:
+        if not is_num(t) or not 0 < int(t) < 10 ** 12:
             return safe(chat, "Musbat raqam kiriting.")
         with D.db() as c:
             if c.execute("SELECT 1 FROM content WHERE code=?", (int(t),)).fetchone():
@@ -1043,12 +1082,12 @@ def admin_state(m, s):
         channel_connect(chat, uid, t)
         safe(chat, "🏠 Bosh menu:", reply_markup=main_kb(uid))
     elif step == "premium_user":
-        if not t.isdigit():
+        if not is_num(t):
             return safe(chat, "Foydalanuvchi Telegram ID sini kiriting.")
         s.update(step="premium_days", target=int(t))
         safe(chat, "Premium necha kunga berilsin? (masalan 30)")
     elif step == "premium_days":
-        if not t.isdigit() or not 1 <= int(t) <= 3650:
+        if not is_num(t) or not 1 <= int(t) <= 3650:
             return safe(chat, "1 dan 3650 gacha kun kiriting.")
         until = (datetime.utcnow() + timedelta(days=int(t))).isoformat(timespec="seconds")
         D.run("INSERT OR REPLACE INTO premium(user_id,until_at,granted_by,created_at) VALUES(?,?,?,?)",
@@ -1057,7 +1096,7 @@ def admin_state(m, s):
         log_admin(uid, "premium_granted", f"{s['target']} {t} days")
         safe(chat, "💎 Premium berildi.", reply_markup=main_kb(uid))
     elif step == "user_find":
-        if not t.isdigit():
+        if not is_num(t):
             return safe(chat, "Telegram ID raqamini yuboring.")
         states.pop(uid, None)
         user_card(chat, int(t))
@@ -1141,7 +1180,7 @@ def admin_callback(call, chat, uid, d):
         if not cloud.send(force=True):
             safe(chat, "❌ Backup yuborilmadi. /log ni tekshiring.")
     elif d == "admin|channels":
-        channel_menu(chat)
+        groups.show_list(chat, uid)
     elif d == "admin|users":
         rows = D.all_rows("SELECT user_id,first_name,blocked FROM users ORDER BY last_seen DESC LIMIT 10")
         lines = [f"👥 Jami: {D.value('SELECT COUNT(*) FROM users')}", "Oxirgi faollar:"]
@@ -1179,9 +1218,11 @@ def start(m):
     states.pop(uid, None)
     home(m.chat.id, uid)
     arg = (m.text or "").split(maxsplit=1)
+    if len(arg) > 1 and arg[1] == "chats":
+        return groups.show_list(m.chat.id, uid)
     if len(arg) > 1 and arg[1].startswith("code_"):
         code = arg[1][5:]
-        item = content_by("code", int(code)) if code.isdigit() and len(code) < 13 else None
+        item = content_by("code", int(code)) if is_num(code) and len(code) < 13 else None
         if item:
             send_content(m.chat.id, item, uid)
 
@@ -1201,6 +1242,12 @@ def helpcmd(m):
     bot.reply_to(m, help_text())
 
 
+@bot.message_handler(commands=["chats"])
+def chats_command(m):
+    states.pop(m.from_user.id, None)
+    groups.show_list(m.chat.id, m.from_user.id)
+
+
 @bot.message_handler(commands=["cancel"])
 def cancel(m):
     states.pop(m.from_user.id, None)
@@ -1214,7 +1261,7 @@ def manage_admin(m):
         return bot.reply_to(m, "Faqat bot egasi.")
     p = (m.text or "").split()
     command = p[0].split("@")[0]
-    if len(p) != 2 or not p[1].isdigit():
+    if len(p) != 2 or not is_num(p[1]):
         return bot.reply_to(m, f"{command} ID")
     target = int(p[1])
     if command == "/addadmin":
@@ -1234,7 +1281,7 @@ def reply_contact(m):
     if not is_admin(m.from_user.id):
         return
     p = (m.text or "").split(maxsplit=2)
-    if len(p) < 3 or not p[1].isdigit():
+    if len(p) < 3 or not is_num(p[1]):
         return bot.reply_to(m, "/reply USER_ID Javob matni")
     sent = safe(int(p[1]), "📩 <b>Admin javobi:</b>\n" + esc(p[2]))
     bot.reply_to(m, "Javob yuborildi." if sent else "❌ Yuborilmadi.")
@@ -1289,17 +1336,19 @@ def is_menu_press(m):
 
 
 @bot.message_handler(func=lambda m: m.from_user.id in states and not is_menu_press(m),
-                     content_types=["text", "photo", "video", "document", "audio", "voice", "animation"])
+                     content_types=["text", "photo", "video", "document", "audio", "voice", "animation", "video_note", "sticker"])
 def state_handler(m):
     uid = m.from_user.id
     s = states.get(uid)
     if not s:
         return
     step = s["step"]
-    if m.content_type != "text" and step not in ("c_media", "edit_field", "broadcast", "ep_upload"):
+    if m.content_type != "text" and step not in ("c_media", "edit_field", "broadcast", "ep_upload", "g_post"):
         return safe(m.chat.id, "Matn yuboring yoki /cancel.")
     try:
-        if step in TOOL_PROMPTS:
+        if step.startswith("g_"):
+            groups.state(m, s)
+        elif step in TOOL_PROMPTS:
             process_utility(m, s)
         elif step == "contact":
             send_contact(m)
@@ -1371,6 +1420,8 @@ def handle_callback(call):
     chat = call.message.chat.id if call.message else uid
     d = call.data or ""
     kind, _, arg = d.partition("|")
+    if call.message and call.message.chat.type != "private":
+        return ack(call, "Bu tugma botning shaxsiy chatida ishlaydi.", True)
     if kind == "tool":
         ack(call)
         if arg == "password":
@@ -1406,6 +1457,12 @@ def handle_callback(call):
     elif kind == "section":
         ack(call)
         show_section(chat, uid, arg)
+    elif kind == "g":
+        groups.callback(call, chat, uid, arg)
+    elif kind == "list":
+        ack(call)
+        key, page = arg.split("|")
+        catalog_page(chat, uid, key, int(page))
     elif kind in ("new", "top", "rand"):
         ack(call)
         discover(chat, uid, kind, arg)
@@ -1451,7 +1508,7 @@ def handle_callback(call):
                 safe(chat, "Bu kontent uchun tomosha havolasi qo‘shilmagan.")
         else:
             safe(chat, f"📚 <b>{esc(item['title'])}</b>\n🔢 Kod: {item['code']}\n"
-                       f"📂 {SECTIONS.get(item['section'], esc(item['section']))}\n📅 {item['created_at'] or '-'}\n\n"
+                       f"📂 {SECTIONS.get(item['section'], esc(item['section']))}\n📅 {local_time(item['created_at'])}\n\n"
                        f"{esc(item['description'] or '-')}")
     elif kind == "hist":
         ack(call)
@@ -1569,7 +1626,7 @@ def user_lock(uid):
 
 @app.get("/")
 def index():
-    return "Foydali_bot 5.0 is running", 200
+    return "Foydali_bot 6.0 is running", 200
 
 
 @app.get("/health")
@@ -1579,7 +1636,7 @@ def health():
     except Exception:
         log.exception("health check")
         return jsonify(status="error"), 500
-    return jsonify(status="ok", bot="Foydali_bot", version="5.0", time=D.now()), 200
+    return jsonify(status="ok", bot="Foydali_bot", version="6.0", time=D.now()), 200
 
 
 @app.post("/webhook")
@@ -1591,22 +1648,34 @@ def webhook():
         return "empty", 400
     try:
         update = types.Update.de_json(payload)
-        event_source = update.message or update.callback_query
-        if not event_source or not event_source.from_user:
-            return "ok", 200
-        user = event_source.from_user
-        with user_lock(user.id):
-            if not first_seen(update.update_id):
-                return "ok", 200
-            touch(user)
-            if not is_blocked(user.id):
-                cloud.dirty = True
-                bot.process_new_updates([update])
-        return "ok", 200
+        dispatch(update)
     except Exception:
         # 200: buzilgan yangilanish Telegram tomonidan cheksiz qayta yuborilmasin.
         log.exception("webhook error")
-        return "ok", 200
+    return "ok", 200
+
+
+def dispatch(update):
+    """Shaxsiy chat va guruh/kanal yangilanishlari alohida yo'ldan ketadi."""
+    call, message = update.callback_query, update.message
+    if call or (message and message.chat.type == "private"):
+        user = (call or message).from_user
+        with user_lock(user.id):
+            if first_seen(update.update_id):
+                touch(user)
+                if not is_blocked(user.id):
+                    cloud.dirty = True
+                    bot.process_new_updates([update])
+        return
+    for source, handler in ((message, groups.on_message),
+                            (update.edited_message, lambda m: groups.on_message(m, edited=True)),
+                            (update.channel_post, groups.on_channel_post),
+                            (update.my_chat_member, groups.on_membership)):
+        if source:
+            with user_lock(source.chat.id):
+                if first_seen(update.update_id):
+                    handler(source)
+            return
 
 
 # ---------------- Ishga tushirish ----------------
@@ -1614,7 +1683,7 @@ def configure_webhook():
     url = BASE_URL + "/webhook"
     try:
         bot.set_webhook(url=url, drop_pending_updates=False, secret_token=WEBHOOK_SECRET,
-                        allowed_updates=["message", "callback_query"])
+                        allowed_updates=["message", "edited_message", "channel_post", "callback_query", "my_chat_member"])
         log.info("Webhook: %s", url)
         return True
     except Exception:
@@ -1639,6 +1708,7 @@ def startup():
         safe(OWNER_ID, "⚠️ Baza topilmadi: yangi bo‘sh baza yaratildi. Eski bazangiz bo‘lsa, "
                        ".db faylni /restore izohi bilan yuboring.")
     cloud.start_worker()
+    groups.register_commands()
     if not configure_webhook():
         threading.Thread(target=keep_configuring, daemon=True).start()
 

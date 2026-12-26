@@ -1,11 +1,17 @@
-# Foydali_bot 5.0
+# Foydali_bot 6.0
 
-## 4.0 dan 5.0 ga yangilash
+## 6.0 ga yangilash
 1. Botga `/backup` yuboring va yangi pin qilingan xabar chiqqanini tekshiring.
-2. GitHub’da **bitta commit**da almashtiring: `bot.py`, `database.py`, `services.py`, `requirements.txt`.
-   (`cloud.py` o‘zgarmagan.)
-3. Render → **Manual Deploy → Deploy latest commit** (Auto-Deploy yoqilgan bo‘lsa o‘zi boshlanadi).
-4. Deploy tugaguncha kontent qo‘shmang. Keyin botga `/start` yuboring.
+2. GitHub’da **bitta commit**da yuklang: `bot.py`, `database.py`, `services.py`, `groups.py` (yangi),
+   `questions.py` (yangi), `requirements.txt`.
+3. Render → **Manual Deploy → Deploy latest commit**. Tugagach `/start` yuboring.
+
+## Guruh va kanal
+- Bosh menyudagi **➕ Guruhga / Kanalga qo‘shish**, so‘ng botni admin qiling.
+- Sozlash: `/chats` (yoki Admin panel → Guruh va kanallar). Chat adminlari o‘z chatini sozlay oladi.
+- Avval ulangan kanal ham ro‘yxatda chiqadi. Avval qo‘shilgan guruh unda birinchi xabardan keyin chiqadi.
+- Guruhda: `/kino KOD`, `/ban`, `/unban`, `/mute 60`, `/unmute` (xabarga javoban).
+- Reklama o‘chirish sukut bo‘yicha o‘chiq: sozlamadan yoqing.
 
 ## Qismlar qo‘shish
 Admin panel → 🎞 Qism qo‘shish → kod → fasl raqami → videolarni bittadan yuboring → ✅ Tugatdim.

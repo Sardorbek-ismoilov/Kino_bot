@@ -149,7 +149,7 @@ def new_features(B, D, say, click, ok):
         ["⭐ Sevimlilar", "ℹ️ Yordam"], ["💎 Premium", "📩 Bog‘lanish"]])
     ok("pastki tugmalar rangli", all(b.get("style") in ("primary", "success", "danger") for r in bottom for b in r))
     top = [b for m in markups() if "inline_keyboard" in m for r in m["inline_keyboard"] for b in r]
-    ok("yuqori menyu 4 ta", [b["text"] for b in top] == ["🧩 Quiz", "🏆 Reyting", "🎮 O‘yinlar", "🔗 QR-kod"]
+    ok("yuqori menyu", [b["text"] for b in top] == ["🧩 Quiz", "🏆 Reyting", "🎮 O‘yinlar", "🔗 QR-kod", "➕ Guruhga qo‘shish", "➕ Kanalga qo‘shish"]
        and all(b.get("style") for b in top))
     ok("Bosh menu salomlashuvga qaytaradi", "Assalomu alaykum" in say(5, "🏠 Bosh menu"))
     ok("Sevimlilar tugmasi", "Sevimlilar" in say(5, "⭐ Sevimlilar"))
@@ -163,7 +163,7 @@ def new_features(B, D, say, click, ok):
                       (cid, section, title, code, OWNER))
     ok("kodlar umumiy", B.next_code() == 4)
     text = say(5, "🎬 Kinolar")
-    ok("bo‘lim kod/nom so‘raydi, chiqarib tashlamaydi", "Kodini" in text and not any(n == "sendVideo" for n, _ in CALLS))
+    ok("bo‘lim ro‘yxat chiqaradi, video yubormaydi", "O‘rgimchak odam" in text and "Qasoskorlar final" in text and not any(n == "sendVideo" for n, _ in CALLS))
     say(5, "1"); ok("kod bilan", any(n == "sendVideo" for n, _ in CALLS))
     say(5, "📺 Seriallar"); ok("boshqa bo‘lim kodi", "bo‘limida" in say(5, "1"))
     say(5, "🎬 Kinolar"); say(5, "o'RGIMCHAK"); ok("nom, tutuq belgisiz", any(n == "sendVideo" for n, _ in CALLS))
@@ -192,6 +192,128 @@ def new_features(B, D, say, click, ok):
     ok("kim va qachon qo‘shgan", "Qasoskorlar" in text and "25.12.2026 14:00" in text and str(OWNER) in text and "Qismlar: 4" in text)
     ok("ro‘yxat filtri", "Qasoskorlar final" not in click(OWNER, "added|series|0"))
     click(OWNER, "delyes|2"); ok("serial o‘chsa qismlari ham", B.S.episode_count(2) == 0)
+
+
+def group_features(B, D, say, click, ok, post):
+    import groups
+    GROUP = {"id": -1001, "type": "supergroup", "title": "Guruh <1>"}
+    MEMBER, CHAT_ADMIN = 7001, 7002
+
+    def admins(session, method, url, params=None, **kw):
+        if url.endswith("getChatMember"):
+            uid = int(params["user_id"])
+            status = "creator" if uid in (OWNER, CHAT_ADMIN) else "administrator" if uid == 111 else "member"
+            u = {"id": uid, "is_bot": uid == 111, "first_name": "x"}
+            result = {"status": status, "user": u, "is_anonymous": False}
+            if status == "administrator":
+                result.update(dict.fromkeys(("can_be_edited", "can_manage_chat", "can_delete_messages", "can_manage_video_chats",
+                    "can_restrict_members", "can_promote_members", "can_change_info", "can_invite_users", "can_post_stories",
+                    "can_edit_stories", "can_delete_stories"), True))
+            CALLS.append(("getChatMember", dict(params)))
+            return Response({"ok": True, "result": result})
+        return fake(session, method, url, params=params, **kw)
+
+    requests.Session.request = admins
+
+    def send(update):
+        CALLS.clear(); assert post(update).status_code == 200
+        return " ".join(str(p.get("text", p.get("caption", ""))) for _, p in CALLS)
+
+    def group(uid, text=None, chat=GROUP, **extra):
+        u = message(uid, text, **extra); u["message"]["chat"] = chat
+        return send(u)
+
+    def names():
+        return [n for n, _ in CALLS]
+
+    def keyboards_safe():
+        for _, p in CALLS:
+            if not str(p.get("chat_id", "")).startswith("-"):
+                continue  # faqat guruh va kanalga yuborilganlar
+            m = json.loads(p["reply_markup"]) if p.get("reply_markup") else {}
+            if "keyboard" in m or any("callback_data" in b for r in m.get("inline_keyboard", []) for b in r):
+                return False
+        return True
+
+    def member(new, old, uid=OWNER, chat=GROUP):
+        bot_user = {"id": 111, "is_bot": True, "first_name": "B"}
+        def status(s):
+            d = {"status": s, "user": bot_user}
+            if s == "kicked": d["until_date"] = 0
+            if s == "administrator":
+                d.update(dict.fromkeys(("can_be_edited", "is_anonymous", "can_manage_chat", "can_delete_messages",
+                    "can_manage_video_chats", "can_restrict_members", "can_promote_members", "can_change_info",
+                    "can_invite_users", "can_post_stories", "can_edit_stories", "can_delete_stories"), True))
+            return d
+        return send({"update_id": next(uids), "my_chat_member": {"chat": chat, "from": user(uid), "date": 0,
+                     "old_chat_member": status(old), "new_chat_member": status(new)}})
+
+    ok("guruhga qo‘shilish", "admin sifatida" in member("administrator", "left") and groups.get(-1001)["active"] == 1)
+    users = D.value("SELECT COUNT(*) FROM users")
+    for text in ("/start", "salom hammaga", "🎬 Kinolar"):
+        group(MEMBER, text); ok(f"guruhda shaxsiy menyu chiqmaydi: {text}", keyboards_safe())
+    ok("guruh a’zolari foydalanuvchi bazasiga yozilmaydi", D.value("SELECT COUNT(*) FROM users") == users)
+    B.states[MEMBER] = {"step": "calculator"}
+    ok("guruh xabari shaxsiy holatni yemaydi", "Natija" not in group(MEMBER, "2+2") and MEMBER in B.states)
+    B.states.pop(MEMBER)
+    group(MEMBER, "/kino 1"); ok("guruhda kod", "sendVideo" in names() and keyboards_safe())
+    group(MEMBER, "1"); ok("guruhda raqam", "sendVideo" in names())
+    ok("guruhda nom", "Topildi" in group(MEMBER, "/kino qasoskor") or "sendVideo" in names())
+    group(MEMBER, "/kino@boshqa_bot 1"); ok("boshqa bot buyrug‘i", not any(n.startswith("send") for n in names()))
+
+    link = {"entities": [{"type": "url", "offset": 0, "length": 9}]}
+    group(MEMBER, "http://a.uz", **link); ok("reklama sukutda o‘chirilmaydi", "deleteMessage" not in names())
+    say(CHAT_ADMIN, "/start")
+    ok("chat admini ro‘yxatni ko‘radi", "Guruh va kanallar" in say(CHAT_ADMIN, "/chats"))
+    click(CHAT_ADMIN, "g|open|-1001"); ok("sozlama kartasi", "Bot holati: ✅ admin" in " ".join(str(p.get("text")) for _, p in CALLS))
+    click(MEMBER, "g|t|antilink_on|-1001"); ok("a’zo sozlay olmaydi", groups.get(-1001)["antilink_on"] == 0)
+    click(CHAT_ADMIN, "g|t|antilink_on|-1001"); ok("reklama filtri yoqildi", groups.get(-1001)["antilink_on"] == 1)
+    group(MEMBER, "http://a.uz", **link); ok("reklama o‘chiriladi", "deleteMessage" in names())
+    group(CHAT_ADMIN, "http://a.uz", **link); ok("admin linki qoladi", "deleteMessage" not in names())
+    edited = message(MEMBER, "t.me/spam"); edited["edited_message"] = edited.pop("message"); edited["edited_message"].update(chat=GROUP, edit_date=1)
+    send(edited); ok("tahrirlangan reklama", "deleteMessage" in names())
+
+    click(CHAT_ADMIN, "g|welcome|-1001"); say(CHAT_ADMIN, "Salom {ism}, bu {guruh} <b>")
+    newcomer = {"id": 7009, "is_bot": False, "first_name": "Ali<"}
+    text = group(MEMBER, new_chat_members=[newcomer])
+    ok("salomlashish", "Ali&lt;" in text and "Guruh &lt;1&gt;" in text and "&lt;b&gt;" in text)
+
+    target = {"reply_to_message": {"message_id": 5, "date": 0, "chat": GROUP, "from": user(MEMBER), "text": "x"}}
+    group(MEMBER, "/ban", **target); ok("a’zo ban qilolmaydi", "banChatMember" not in names())
+    for command, method in (("/ban", "banChatMember"), ("/unban", "unbanChatMember"), ("/mute 5", "restrictChatMember"), ("/unmute", "restrictChatMember")):
+        group(CHAT_ADMIN, command, **target); ok(command, method in names())
+    target["reply_to_message"]["from"] = user(CHAT_ADMIN)
+    group(CHAT_ADMIN, "/ban", **target); ok("adminni ban qilib bo‘lmaydi", "banChatMember" not in names())
+
+    click(CHAT_ADMIN, "g|post|-1001"); say(CHAT_ADMIN, "Yangilik!"); click(CHAT_ADMIN, "g|send|yes")
+    ok("guruhga post", "copyMessage" in names())
+    click(CHAT_ADMIN, "g|code|-1001"); say(CHAT_ADMIN, "1"); click(CHAT_ADMIN, "g|send|yes")
+    ok("katalogdan post", "sendVideo" in names() and keyboards_safe())
+
+    CHANNEL = {"id": -1002, "type": "channel", "title": "Kanal"}
+    member("administrator", "left", chat=CHANNEL)
+    click(OWNER, "g|auto|-1002"); ok("avtopost", D.value("SELECT auto_post FROM channels WHERE chat_id='-1002'") == 1)
+    post_update = {"update_id": next(uids), "channel_post": {"message_id": 9, "date": 0, "chat": CHANNEL, "text": "/kino 1",
+                   "entities": [{"type": "bot_command", "offset": 0, "length": 5}]}}
+    send(post_update); ok("kanalda buyruq", "sendVideo" in names() and "deleteMessage" in names() and keyboards_safe())
+    click(OWNER, "g|t|commands_on|-1002"); post_update["update_id"] = next(uids); send(post_update)
+    ok("buyruq o‘chirilgan", "sendVideo" not in names())
+    member("kicked", "administrator", chat=CHANNEL)
+    ok("chiqarilganda o‘chadi", groups.get(-1002)["active"] == 0 and D.value("SELECT auto_post FROM channels WHERE chat_id='-1002'") == 0)
+
+    # quiz: takrorlanmaydi va 110 balldan oshadi
+    seen, uid = [], 7100
+    say(uid, "/start")
+    for _ in range(3):
+        click(uid, "quizcat|Umumiy")
+        while uid in B.quiz_sessions:
+            s = B.quiz_sessions[uid]; q = s["items"][s["i"]]; seen.append(q["id"])
+            click(uid, f"answer|{s['i']}|{q['correct']}")
+    ok("3 quizda savol takrorlanmaydi", len(seen) == 30 and len(set(seen)) == 30)
+    ok("110 balldan oshadi", B.S.total_points(uid) == 300)
+    ok("g‘alati raqam va ulkan son", "topilmadi" in say(uid, "²") and "topilmadi" in say(uid, "9" * 30))
+    ok("savollar ko‘p", D.value("SELECT COUNT(*) FROM questions") > 340)
+    requests.Session.request = fake
 
 
 def main():
@@ -264,8 +386,9 @@ def main():
             s = B.quiz_sessions[uid]
             click(uid, f"answer|{s['i']}|{s['items'][s['i']]['correct']}")
 
-    play(5); first = B.S.total_points(5); play(5)
-    ok("takroriy ball yo‘q", first == 180 and B.S.total_points(5) == 180)
+    play(5); first = B.S.total_points(5)
+    ref = D.value("SELECT ref FROM user_points WHERE user_id=5 AND ref LIKE 'q:%'")
+    ok("takroriy ball yo‘q", first == 180 and not B.S.add_points(5, 10, ref, "x") and B.S.total_points(5) == 180)
     ok("yutuqlar", {"first_quiz", "perfect", "points100"} <= {a["code"] for a in B.S.profile(5)["achievements"]})
     ok("profil", all(w in say(5, "👤 Profil") for w in ("Daraja", "Ball", "Yutuqlar", "Ism")))
     ok("reyting", "U5" in click(5, "menu|rating"))
@@ -291,7 +414,7 @@ def main():
     ok("javob", "yuborildi" in say(OWNER, "/reply 5 salom"))
     click(OWNER, "admin|addquestion")
     for t in ("Kino", "S?", "1", "2", "3", "4", "A", "-"): say(OWNER, t)
-    ok("quiz savoli", D.value("SELECT COUNT(*) FROM questions") == 11)
+    ok("quiz savoli", D.value("SELECT COUNT(*) FROM questions WHERE question='S?'") == 1)
     click(OWNER, f"delcontent|{D.value('SELECT code FROM content WHERE id=?', (cid,))}")
     ok("o‘chirish tasdiq so‘raydi", D.value("SELECT COUNT(*) FROM content WHERE id=?", (cid,)) == 1)
     click(OWNER, f"delyes|{cid}"); ok("o‘chirish", D.value("SELECT COUNT(*) FROM content WHERE id=?", (cid,)) == 0)
@@ -325,6 +448,7 @@ def main():
        and D.value("SELECT COUNT(*) FROM favorites WHERE user_id>=2000") == 40)
     ok("health", client.get("/health").status_code == 200)
     new_features(B, D, say, click, ok)
+    group_features(B, D, say, click, ok, post)
 
     # backup -> disk o'chishi -> avtomatik tiklash
     say(OWNER, "/backup"); ok("backup pin qilindi", os.path.exists(PINNED_FILE))

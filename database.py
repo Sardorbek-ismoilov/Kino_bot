@@ -8,11 +8,13 @@ import threading
 from contextlib import contextmanager
 from datetime import datetime
 
+import questions as bank
+
 log = logging.getLogger("foydali_bot.db")
 
 DB_PATH = os.getenv("DB_PATH", "foydali_bot.db")
 BACKUP_DIR = os.getenv("BACKUP_DIR") or os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "backups")
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 LOCK = threading.RLock()
 
 
@@ -93,6 +95,8 @@ TABLES = {
     "user_achievements": "user_id INTEGER,code TEXT,earned_at TEXT,PRIMARY KEY(user_id,code)",
     "user_points": "id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER,points INTEGER,ref TEXT,reason TEXT,created_at TEXT,UNIQUE(user_id,ref)",
     "episodes": "id INTEGER PRIMARY KEY AUTOINCREMENT,content_id INTEGER,season INTEGER,episode INTEGER,file_id TEXT,media_type TEXT,url TEXT,created_at TEXT,created_by INTEGER,UNIQUE(content_id,season,episode)",
+    "chats": "chat_id TEXT PRIMARY KEY,title TEXT,type TEXT,username TEXT,added_by INTEGER,added_at TEXT,active INTEGER,welcome_on INTEGER,welcome_text TEXT,antilink_on INTEGER,search_on INTEGER,commands_on INTEGER",
+    "quiz_seen": "user_id INTEGER,question_id INTEGER,times INTEGER,PRIMARY KEY(user_id,question_id)",
     "processed_updates": "update_id INTEGER PRIMARY KEY,created_at TEXT",
 }
 
@@ -186,6 +190,15 @@ def _find_legacy_database():
     return None
 
 
+def add_questions(conn):
+    """Bankdagi yangi savollarni qo'shadi; mavjudlariga tegmaydi."""
+    have = {r[0] for r in conn.execute("SELECT question FROM questions")}
+    rows = [("Umumiy", q, a, b, c, d, correct) for q, a, b, c, d, correct in SEED_QUESTIONS]
+    rows += [(*item, "a") for item in bank.all_questions()]
+    conn.executemany("INSERT INTO questions(category,question,a,b,c,d,correct) VALUES(?,?,?,?,?,?,?)",
+                     [r for r in rows if r[1] not in have])
+
+
 def migrate(owner_id):
     with LOCK:
         conn = _open(DB_PATH)
@@ -235,10 +248,10 @@ def migrate(owner_id):
                 conn.execute("""INSERT OR IGNORE INTO user_points(user_id,points,ref,reason,created_at)
                     SELECT user_id,MAX(score)*10,'legacy:'||COALESCE(category,''),'Oldingi quiz natijasi',?
                     FROM quiz_results WHERE score>0 GROUP BY user_id,category""", (now(),))
-                if not conn.execute("SELECT 1 FROM questions LIMIT 1").fetchone():
-                    conn.executemany(
-                        "INSERT INTO questions(category,question,a,b,c,d,correct) VALUES('Umumiy',?,?,?,?,?,?)",
-                        SEED_QUESTIONS)
+            add_questions(conn)
+            # Ilgari to'g'ri javob berilgan savollar "ko'rilgan" hisoblanadi.
+            conn.execute("""INSERT OR IGNORE INTO quiz_seen(user_id,question_id,times)
+                SELECT user_id,CAST(substr(ref,3) AS INTEGER),1 FROM user_points WHERE ref LIKE 'q:%'""")
             conn.execute("INSERT OR IGNORE INTO admins(user_id,added_at) VALUES(?,?)", (owner_id, now()))
 
             after = _counts(conn, old_tables)

@@ -1,5 +1,7 @@
 # -*- coding: utf-8 -*-
 """Ballar, darajalar, yutuqlar, tarix, sevimlilar, profil va reyting."""
+import random
+
 import database as D
 
 POINTS_PER_QUESTION = 10
@@ -193,3 +195,24 @@ def add_episode(cid, season, number, file_id, media_type, url, uid):
         done = c.execute("""INSERT OR IGNORE INTO episodes(content_id,season,episode,file_id,media_type,url,created_at,created_by)
             VALUES(?,?,?,?,?,?,?,?)""", (cid, season, number, file_id, media_type, url, D.now(), uid)).rowcount
     return number if done else None
+
+
+# ---------- Quiz ----------
+def quiz_pick(uid, category, count=10):
+    """Avval hali ko'rilmagan savollar, keyin eng kam ko'rilganlari. Variantlar aralashtiriladi."""
+    rows = D.all_rows("""SELECT q.* FROM questions q
+        LEFT JOIN quiz_seen s ON s.question_id=q.id AND s.user_id=?
+        WHERE q.category='Umumiy' OR q.category=?
+        ORDER BY COALESCE(s.times,0), q.category<>?, RANDOM() LIMIT ?""", (uid, category, category, count))
+    for q in rows:
+        correct = q[str(q["correct"]).strip().lower()]
+        options = [q[x] for x in "abcd"]
+        random.shuffle(options)
+        q.update(zip("abcd", options))
+        q["correct"] = "abcd"[options.index(correct)]
+    return rows
+
+
+def mark_seen(uid, question_id):
+    D.run("""INSERT INTO quiz_seen(user_id,question_id,times) VALUES(?,?,1)
+             ON CONFLICT(user_id,question_id) DO UPDATE SET times=times+1""", (uid, question_id))
