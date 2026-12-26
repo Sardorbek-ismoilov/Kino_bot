@@ -149,7 +149,7 @@ def new_features(B, D, say, click, ok):
         ["⭐ Sevimlilar", "ℹ️ Yordam"], ["💎 Premium", "📩 Bog‘lanish"]])
     ok("pastki tugmalar rangli", all(b.get("style") in ("primary", "success", "danger") for r in bottom for b in r))
     top = [b for m in markups() if "inline_keyboard" in m for r in m["inline_keyboard"] for b in r]
-    ok("yuqori menyu", [b["text"] for b in top] == ["🧩 Quiz", "🏆 Reyting", "🎮 O‘yinlar", "🔗 QR-kod", "➕ Guruhga qo‘shish", "➕ Kanalga qo‘shish"]
+    ok("yuqori menyu", [b["text"] for b in top] == ["🧩 Quiz", "🏆 Reyting", "🎮 O‘yinlar", "🔗 QR-kod", "🌐 Saytimiz", "➕ Guruhga", "➕ Kanalga"]
        and all(b.get("style") for b in top))
     ok("Bosh menu salomlashuvga qaytaradi", "Assalomu alaykum" in say(5, "🏠 Bosh menu"))
     ok("Sevimlilar tugmasi", "Sevimlilar" in say(5, "⭐ Sevimlilar"))
@@ -316,6 +316,38 @@ def group_features(B, D, say, click, ok, post):
     requests.Session.request = fake
 
 
+def site_features(B, D, say, click, ok, client):
+    def upload(name):
+        fid = name
+        open(os.path.join(TMP, fid), "wb").write(b"\xff\xd8poster-" + name.encode())
+        return {"file_id": fid, "file_unique_id": fid, "width": 9, "height": 9}
+
+    click(OWNER, "admin|add"); click(OWNER, "csec|cartoons"); say(OWNER, "Sayt <multfilm>"); say(OWNER, "-"); say(OWNER, "HA")
+    say(OWNER, "https://secret.example/watch")
+    say(OWNER, video={"file_id": "VIDEO1", "file_unique_id": "v", "width": 1, "height": 1, "duration": 1,
+                      "thumbnail": upload("thumb1")})
+    item = D.one("SELECT * FROM content WHERE title='Sayt <multfilm>'")
+    ok("video muqovasi poster bo‘ladi", item["poster_id"] == "thumb1")
+    r = client.get("/api/catalog?section=cartoons&q=sayt")
+    data = r.get_json()
+    ok("API katalog", r.status_code == 200 and r.headers["Access-Control-Allow-Origin"] == "*" and data["total"] == 1
+       and data["items"][0]["bot_link"].endswith(f"?start=code_{item['code']}"))
+    ok("maxfiy ma’lumot chiqmaydi", "VIDEO1" not in r.get_data(as_text=True) and "secret.example" not in r.get_data(as_text=True)
+       and "created_by" not in data["items"][0])
+    poster = client.get(data["items"][0]["poster"])
+    ok("poster", poster.status_code == 200 and poster.mimetype == "image/jpeg" and poster.data.endswith(b"thumb1"))
+    click(OWNER, f"ed|{item['id']}|poster"); say(OWNER, photo=[upload("photo1")])
+    click(OWNER, f"ed|{item['id']}|genre"); say(OWNER, "Komediya")
+    click(OWNER, f"ed|{item['id']}|year"); say(OWNER, "abc"); say(OWNER, "2025")
+    new = client.get("/api/catalog?q=sayt").get_json()["items"][0]
+    ok("janr, yil, yangi poster", (new["genre"], new["year"]) == ("Komediya", 2025) and new["poster"] != data["items"][0]["poster"])
+    ok("yo‘q poster 404", client.get("/api/poster/999999").status_code == 404
+       and client.get("/api/poster/" + "9" * 30).status_code == 404)
+    ok("noto‘g‘ri bo‘lim", client.get("/api/catalog?section=books").status_code == 400)
+    ok("sahifalash", len(client.get("/api/catalog?limit=1&page=2").get_json()["items"]) == 1)
+    ok("botdan saytga tugma", "web_app" in (say(5, "/start") and json.dumps([p.get("reply_markup") for _, p in CALLS])))
+
+
 def main():
     legacy_database(os.environ["DB_PATH"])
     import bot as B
@@ -449,6 +481,7 @@ def main():
     ok("health", client.get("/health").status_code == 200)
     new_features(B, D, say, click, ok)
     group_features(B, D, say, click, ok, post)
+    site_features(B, D, say, click, ok, client)
 
     # backup -> disk o'chishi -> avtomatik tiklash
     say(OWNER, "/backup"); ok("backup pin qilindi", os.path.exists(PINNED_FILE))

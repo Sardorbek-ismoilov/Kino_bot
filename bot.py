@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Foydali_bot 6.0 — Flask webhook + SQLite + pyTelegramBotAPI."""
+"""Foydali_bot 7.0 — Flask webhook + SQLite + pyTelegramBotAPI."""
 import ast
 import hashlib
 import html
@@ -24,6 +24,7 @@ import telebot
 from flask import Flask, jsonify, request
 from telebot import apihelper, types
 
+import api
 import database as D
 import groups
 import services as S
@@ -121,6 +122,7 @@ cloud = CloudBackup(bot, OWNER_ID)
 states, quiz_sessions = {}, {}
 _user_locks, _locks_guard = {}, threading.Lock()
 groups.setup(sys.modules[__name__])
+api.register(app, sys.modules[__name__])
 
 # ---------------- Konstantalar ----------------
 SECTIONS = {
@@ -143,7 +145,8 @@ _LOW, _UP = string.ascii_lowercase, string.ascii_uppercase
 MONO_MAP = str.maketrans(_LOW + _UP, "".join(chr(0x1D68A + i) for i in range(26)) + "".join(chr(0x1D670 + i) for i in range(26)))
 MENU_BUTTONS = {"⭐ Sevimlilar", "ℹ️ Yordam", "🔎 Qidirish", "🎬 Kinolar", "📺 Seriallar", "🎨 Multfilmlar", "🦸 Anime", "👤 Profil", "🏠 Bosh menu",
                 "⬅️ Bosh menyu", "💎 Premium", "📩 Bog‘lanish", "⚙️ Admin panel", "❌ Bekor qilish"}
-EDIT_FIELDS = {"title": "nomini", "description": "tavsifini (- bo‘shatadi)",
+EDIT_FIELDS = {"poster": "poster rasmini", "genre": "janrini (- bo‘shatadi)", "year": "yilini (- bo‘shatadi)",
+               "title": "nomini", "description": "tavsifini (- bo‘shatadi)",
                "url": "havolasini (- bo‘shatadi)", "media": "rasm/video/hujjatini"}
 
 
@@ -300,9 +303,15 @@ def home_inline(uid):
     k = grid([("🧩 Quiz", "menu|quiz", "success"), ("🏆 Reyting", "menu|rating", "primary"),
               ("🎮 O‘yinlar", "section|games", "danger"), ("🔗 QR-kod", "tool|qr", "primary")])
     try:
-        k.row(*groups.add_buttons())
+        row = groups.add_buttons()
+        row[0].text, row[1].text = "➕ Guruhga", "➕ Kanalga"  # 3 tasi bir qatorga sig'ishi uchun qisqa
     except Exception:
         log.warning("guruh tugmalari qo'shilmadi", exc_info=True)
+        row = []
+    if api.SITE_URL.startswith("https://"):
+        row.insert(0, types.InlineKeyboardButton("🌐 Saytimiz", web_app=types.WebAppInfo(api.SITE_URL), style="success"))
+    if row:
+        k.row(*row)
     return k
 
 
@@ -722,7 +731,7 @@ def admin_summary():
 def admin_home(chat, uid):
     if not is_admin(uid):
         return safe(chat, "⛔ Ruxsat yo‘q.")
-    safe(chat, "⚙️ <b>FOYDALI_BOT 6.0 — ADMIN PANEL</b>\n━━━━━━━━━━━━━━\n" + admin_summary() +
+    safe(chat, "⚙️ <b>FOYDALI_BOT 7.0 — ADMIN PANEL</b>\n━━━━━━━━━━━━━━\n" + admin_summary() +
          "\n\nKerakli bo‘limni tanlang:", reply_markup=admin_kb())
 
 
@@ -920,6 +929,15 @@ def add_content_prompt(chat, uid):
          reply_markup=grid([(label, f"csec|{key}") for key, label in SECTIONS.items()] + [HOME]))
 
 
+def poster_from(m):
+    """Video/hujjat muqovasi yoki rasmning o'zi (saytda poster bo'ladi)."""
+    if m.content_type == "photo":
+        return m.photo[-1].file_id
+    source = m.video if m.content_type == "video" else m.document if m.content_type == "document" else None
+    thumb = getattr(source, "thumbnail", None) if source else None
+    return thumb.file_id if thumb else ""
+
+
 def media_of(m):
     if m.content_type == "photo":
         return m.photo[-1].file_id, "photo"
@@ -999,6 +1017,7 @@ def admin_state(m, s):
             cid = c.execute("""INSERT INTO content(section,title,description,url,file_id,created_at,media_type,code,created_by)
                 VALUES(?,?,?,?,?,?,?,?,?)""", (s["section"], s["title"], s["description"], s.get("url", ""),
                                                media[0], D.now(), media[1], s["code"], uid)).lastrowid
+            c.execute("UPDATE content SET poster_id=? WHERE id=?", (poster_from(m), cid))
         row = content_by("id", cid)
         states.pop(uid, None)
         log_admin(uid, "content_added", f"{row['code']} {row['title']}")
@@ -1048,7 +1067,9 @@ def admin_state(m, s):
             return confirm_delete(chat, item)
         safe(chat, f"📝 <b>{esc(item['title'])}</b>\nNimani tahrirlaysiz?",
              reply_markup=grid([("Nomi", f"ed|{item['id']}|title"), ("Tavsifi", f"ed|{item['id']}|description"),
-                                ("Havolasi", f"ed|{item['id']}|url"), ("Mediasi", f"ed|{item['id']}|media")]))
+                                ("Havolasi", f"ed|{item['id']}|url"), ("Mediasi", f"ed|{item['id']}|media"),
+                                ("🖼 Poster", f"ed|{item['id']}|poster"), ("Janri", f"ed|{item['id']}|genre"),
+                                ("Yili", f"ed|{item['id']}|year")]))
     elif step == "edit_code_new":
         if not is_num(t) or not 0 < int(t) < 10 ** 12:
             return safe(chat, "Musbat raqam kiriting.")
@@ -1061,11 +1082,23 @@ def admin_state(m, s):
         safe(chat, "✅ Kod o‘zgartirildi.", reply_markup=main_kb(uid))
     elif step == "edit_field":
         field, cid = s["field"], s["cid"]
-        if field == "media":
+        if field == "poster":
+            if m.content_type != "photo":
+                return safe(chat, "Posterni rasm sifatida yuboring.")
+            D.run("UPDATE content SET poster_id=?,updated_at=? WHERE id=?", (m.photo[-1].file_id, D.now(), cid))
+        elif field == "genre":
+            D.run("UPDATE content SET genre=?,updated_at=? WHERE id=?", ("" if t == "-" else t[:40], D.now(), cid))
+        elif field == "year":
+            if t != "-" and not (is_num(t) and 1888 <= int(t) <= 2100):
+                return safe(chat, "Yilni raqam bilan yozing (masalan 2025) yoki -")
+            D.run("UPDATE content SET year=?,updated_at=? WHERE id=?", (None if t == "-" else int(t), D.now(), cid))
+        elif field == "media":
             media = media_of(m)
             if not media:
                 return safe(chat, "Rasm, video yoki hujjat yuboring.")
             D.run("UPDATE content SET file_id=?,media_type=?,updated_at=? WHERE id=?", (*media, D.now(), cid))
+            if poster_from(m):
+                D.run("UPDATE content SET poster_id=? WHERE id=?", (poster_from(m), cid))
         else:
             val = "" if t == "-" and field != "title" else t[:180 if field == "title" else 1000]
             if field == "title" and not val:
@@ -1626,7 +1659,7 @@ def user_lock(uid):
 
 @app.get("/")
 def index():
-    return "Foydali_bot 6.0 is running", 200
+    return "Foydali_bot 7.0 is running", 200
 
 
 @app.get("/health")
@@ -1636,7 +1669,7 @@ def health():
     except Exception:
         log.exception("health check")
         return jsonify(status="error"), 500
-    return jsonify(status="ok", bot="Foydali_bot", version="6.0", time=D.now()), 200
+    return jsonify(status="ok", bot="Foydali_bot", version="7.0", time=D.now()), 200
 
 
 @app.post("/webhook")

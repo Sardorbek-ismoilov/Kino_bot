@@ -14,7 +14,7 @@ log = logging.getLogger("foydali_bot.db")
 
 DB_PATH = os.getenv("DB_PATH", "foydali_bot.db")
 BACKUP_DIR = os.getenv("BACKUP_DIR") or os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "backups")
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 LOCK = threading.RLock()
 
 
@@ -79,7 +79,7 @@ def run(sql, args=()):
 TABLES = {
     "users": "user_id INTEGER PRIMARY KEY,username TEXT,first_name TEXT,joined_at TEXT,last_seen TEXT,language TEXT DEFAULT 'uz',blocked INTEGER DEFAULT 0",
     "admins": "user_id INTEGER PRIMARY KEY,added_at TEXT",
-    "content": "id INTEGER PRIMARY KEY AUTOINCREMENT,section TEXT NOT NULL,title TEXT NOT NULL,description TEXT DEFAULT '',url TEXT DEFAULT '',file_id TEXT DEFAULT '',created_at TEXT,media_type TEXT DEFAULT '',code INTEGER,created_by INTEGER,updated_at TEXT",
+    "content": "id INTEGER PRIMARY KEY AUTOINCREMENT,section TEXT NOT NULL,title TEXT NOT NULL,description TEXT DEFAULT '',url TEXT DEFAULT '',file_id TEXT DEFAULT '',created_at TEXT,media_type TEXT DEFAULT '',code INTEGER,created_by INTEGER,updated_at TEXT,poster_id TEXT,genre TEXT,year INTEGER",
     "questions": "id INTEGER PRIMARY KEY AUTOINCREMENT,category TEXT DEFAULT 'Umumiy',question TEXT NOT NULL,a TEXT NOT NULL,b TEXT NOT NULL,c TEXT NOT NULL,d TEXT NOT NULL,correct TEXT NOT NULL,explanation TEXT DEFAULT ''",
     "quiz_results": "id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER,category TEXT,score INTEGER,total INTEGER,created_at TEXT",
     "favorites": "user_id INTEGER,content_id INTEGER,PRIMARY KEY(user_id,content_id)",

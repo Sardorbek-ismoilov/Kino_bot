@@ -1,10 +1,15 @@
-# Foydali_bot 6.0
+# Foydali_bot 7.0
 
-## 6.0 ga yangilash
-1. Botga `/backup` yuboring va yangi pin qilingan xabar chiqqanini tekshiring.
-2. GitHub’da **bitta commit**da yuklang: `bot.py`, `database.py`, `services.py`, `groups.py` (yangi),
-   `questions.py` (yangi), `requirements.txt`.
-3. Render → **Manual Deploy → Deploy latest commit**. Tugagach `/start` yuboring.
+## 7.0 ga yangilash
+1. Botga `/backup` yuboring.
+2. GitHub’da **bitta commit**da yuklang: `bot.py`, `database.py`, `api.py` (yangi).
+   6.0 hali o‘rnatilmagan bo‘lsa, zip ichidagi barcha `.py` fayllar va `requirements.txt`.
+3. Render → **Manual Deploy**.
+
+## Sayt
+- `GET /api/catalog` — kino, serial, multfilm, anime (havola va videosiz).
+- Poster: video yuklansa muqovasi olinadi; almashtirish: Admin → Tahrirlash → 🖼 Poster.
+- Sayt manzili boshqa bo‘lsa, Render’da `SITE_URL` qo‘ying.
 
 ## Guruh va kanal
 - Bosh menyudagi **➕ Guruhga / Kanalga qo‘shish**, so‘ng botni admin qiling.
